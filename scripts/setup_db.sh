@@ -124,6 +124,10 @@ echo
 echo "==> Applying schema/0001_init.sql..."
 
 if command -v psql >/dev/null 2>&1; then
+    PGPASSWORD="$PGSQL_PASSWORD" psql -X -v ON_ERROR_STOP=1 \
+        -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB" \
+        -c "CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION $PGSQL_USER;"
+
     SCHEMA_COMPLETE=$(PGPASSWORD="$PGSQL_PASSWORD" psql -X -A -t \
         -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB" \
         -c "SELECT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'users_self');" 2>/dev/null | tr -d '[:space:]')
