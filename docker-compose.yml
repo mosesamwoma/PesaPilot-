@@ -14,7 +14,7 @@ x-hardened: &hardened
 x-server-db: &server-db
   PP_DB_HOST: db
   PP_DB_PORT: "5432"
-  PP_DB_NAME: ${PP_DB_NAME:-pesapilot}
+  PP_DB_NAME: ${PP_DB_NAME:-pesapilot-_db}
   PP_DB_SSLMODE: disable
 
 services:
@@ -25,7 +25,7 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?run scripts/gen-secrets.sh}
-      POSTGRES_DB: ${PP_DB_NAME:-pesapilot}
+      POSTGRES_DB: ${PP_DB_NAME:-pesapilot-_db}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     command: ["postgres", "-c", "password_encryption=scram-sha-256", "-c", "log_connections=on", "-c", "log_disconnections=on"]
     volumes:

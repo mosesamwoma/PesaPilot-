@@ -90,7 +90,7 @@ def _db(user: str, password_env: str) -> DbSettings:
     return DbSettings(
         host=_env("PP_DB_HOST", "db"),
         port=_int("PP_DB_PORT", 5432, 1, 65535),
-        name=_env("PP_DB_NAME", "pesapilot"),
+        name=_env("PP_DB_NAME", "pesapilot-_db"),
         user=user,
         password=_random_secret(password_env, 24),
         sslmode=sslmode,

@@ -14,7 +14,7 @@ PGSQL_USER="${PGSQL_USER:-$(env_value POSTGRES_USER)}"
 PGSQL_PASSWORD="${PGSQL_PASSWORD:-$(env_value POSTGRES_PASSWORD)}"
 PGSQL_DB="${PGSQL_DB:-$(env_value POSTGRES_DB)}"
 PGSQL_USER="${PGSQL_USER:-pesapilot}"
-PGSQL_DB="${PGSQL_DB:-pesapilot}"
+PGSQL_DB="${PGSQL_DB:-pesapilot-_db}"
 
 if [ -z "$PGSQL_PASSWORD" ]; then
     echo "No database password set. Run scripts/generate_secrets.sh first (or export PGSQL_PASSWORD)."

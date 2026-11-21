@@ -95,7 +95,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     host = os.environ.get("PP_DB_HOST", "db")
     port = os.environ.get("PP_DB_PORT", "5432")
-    name = os.environ.get("PP_DB_NAME", "pesapilot")
+    name = os.environ.get("PP_DB_NAME", "pesapilot-_db")
     user = os.environ.get("PP_DB_SUPERUSER", "postgres")
     password = os.environ.get("PP_DB_SUPERUSER_PASSWORD", "")
     api_pw = os.environ.get("PP_API_DB_PASSWORD", "")
