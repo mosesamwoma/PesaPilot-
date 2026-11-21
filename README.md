@@ -406,7 +406,7 @@ Type-check the original and multi-user TypeScript code:
 ```bash
 npm run typecheck
 cd web && npm ci --ignore-scripts && npm run typecheck && npm run build
-cd ../bot && npm ci --ignore-scripts && npm run typecheck
+cd whatsapp/bot && npm ci --ignore-scripts && npm run typecheck
 ```
 
 Compile the server Python files:

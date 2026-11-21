@@ -117,7 +117,7 @@ services:
 
   bot:
     <<: *hardened
-    build: {context: ., dockerfile: bot/Dockerfile}
+    build: {context: ., dockerfile: whatsapp/bot/Dockerfile}
     environment:
       BOT_API_URL: http://core:8000
       PP_INTERNAL_TOKEN: ${PP_INTERNAL_TOKEN:?}
