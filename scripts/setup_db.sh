@@ -32,8 +32,8 @@ if ! printf '%s' "$PGSQL_PASSWORD" | grep -Eq '^[A-Za-z0-9._~@%^+=:,-]+$'; then
     echo "Use scripts/generate_secrets.sh --rotate to create a compatible one."
     exit 1
 fi
-if ! printf '%s' "$PGSQL_USER$PGSQL_DB" | grep -Eq '^[a-z_][a-z0-9_]*$'; then
-    echo "POSTGRES_USER and POSTGRES_DB must be lower-case letters, digits and underscores."
+if ! printf '%s' "$PGSQL_USER$PGSQL_DB" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
+    echo "POSTGRES_USER and POSTGRES_DB may use lower-case letters, digits, underscores and hyphens."
     exit 1
 fi
 
