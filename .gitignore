@@ -3,7 +3,13 @@
 !.env.example
 *.xml
 *.csv
-data/
+data/*
+!data/raw/
+!data/processed/
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
 sessions/
 baileys*/
 node_modules/
