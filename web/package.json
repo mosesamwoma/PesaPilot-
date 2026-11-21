@@ -1,0 +1,20 @@
+{
+  "name": "pesapilot-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PesaPilot- upload page: filters M-Pesa SMS in the browser and uploads them in batches",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

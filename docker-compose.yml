@@ -1,0 +1,170 @@
+name: pesapilot
+
+x-hardened: &hardened
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-server-db: &server-db
+  PP_DB_HOST: db
+  PP_DB_PORT: "5432"
+  PP_DB_NAME: ${PP_DB_NAME:-pesapilot}
+  PP_DB_SSLMODE: disable
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?run scripts/gen-secrets.sh}
+      POSTGRES_DB: ${PP_DB_NAME:-pesapilot}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    command: ["postgres", "-c", "password_encryption=scram-sha-256", "-c", "log_connections=on", "-c", "log_disconnections=on"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [db_net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  migrate:
+    <<: *hardened
+    restart: "no"
+    build: {context: ., dockerfile: server/Dockerfile}
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      <<: *server-db
+      PP_DB_SUPERUSER: postgres
+      PP_DB_SUPERUSER_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?}
+      PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
+      PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [db_net]
+
+  api:
+    <<: *hardened
+    build: {context: ., dockerfile: server/Dockerfile}
+    command: ["uvicorn", "app.api.public:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--no-server-header", "--no-access-log", "--proxy-headers"]
+    environment:
+      <<: *server-db
+      FORWARDED_ALLOW_IPS: 172.30.0.0/24
+      PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
+      PP_PUBLIC_BASE_URL: ${PP_PUBLIC_BASE_URL:?set your https URL}
+      PP_ALLOWED_HOSTS: ${PP_ALLOWED_HOSTS:?set your domain}
+      PP_MAX_USERS: ${PP_MAX_USERS:-500}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [db_net, edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request as u;h=os.environ['PP_ALLOWED_HOSTS'].split(',')[0];u.urlopen(u.Request('http://127.0.0.1:8000/healthz',headers={'Host':h}),timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  core:
+    <<: *hardened
+    build: {context: ., dockerfile: server/Dockerfile}
+    command: ["uvicorn", "app.api.internal:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--no-server-header", "--no-access-log"]
+    environment:
+      <<: *server-db
+      PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+      PP_ENCRYPTION_KEY: ${PP_ENCRYPTION_KEY:?}
+      PP_HMAC_KEY: ${PP_HMAC_KEY:?}
+      PP_INTERNAL_TOKEN: ${PP_INTERNAL_TOKEN:?}
+      PP_PUBLIC_BASE_URL: ${PP_PUBLIC_BASE_URL:?}
+      PP_SIGNUPS_OPEN: ${PP_SIGNUPS_OPEN:-true}
+      PP_MAX_USERS: ${PP_MAX_USERS:-500}
+      PP_CONSENT_VERSION: ${PP_CONSENT_VERSION:-2026-11-v1}
+      PP_SUPPORT_CONTACT: ${PP_SUPPORT_CONTACT:-the PesaPilot- operator}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      PP_LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
+      PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [db_net, app_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    <<: *hardened
+    build: {context: ., dockerfile: server/Dockerfile}
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *server-db
+      PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [db_net]
+
+  bot:
+    <<: *hardened
+    build: {context: ., dockerfile: bot/Dockerfile}
+    environment:
+      BOT_API_URL: http://core:8000
+      PP_INTERNAL_TOKEN: ${PP_INTERNAL_TOKEN:?}
+      BAILEYS_AUTH_PATH: /data/baileys
+      BOT_PAIRING_NUMBER: ${BOT_PAIRING_NUMBER:-}
+      BOT_OUTBOX_PER_MINUTE: ${BOT_OUTBOX_PER_MINUTE:-20}
+      BOT_INBOUND_PER_MINUTE: ${BOT_INBOUND_PER_MINUTE:-10}
+    volumes:
+      - baileys:/data
+    depends_on:
+      core: {condition: service_healthy}
+    networks: [app_net]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PP_DOMAIN: ${PP_DOMAIN:?set your domain}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [edge]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+networks:
+  db_net:
+    internal: true
+  app_net: {}
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata:
+  baileys:
+  caddy_data:
+  caddy_config:

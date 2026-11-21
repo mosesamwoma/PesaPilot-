@@ -1,0 +1,83 @@
+import { ApiRequestError, type CoreApi } from './api.js';
+import { buildInbound, senderKey, type MessageLike } from './identity.js';
+import { jitter, KeyedQueue, Semaphore, SlidingWindow, sleep } from './limits.js';
+import type { Transport } from './transport.js';
+
+export interface InboundOptions {
+  perMinute: number;
+  concurrency: number;
+  maxQueueDepth: number;
+  wait?: (ms: number) => Promise<void>;
+  random?: () => number;
+  log?: (message: string) => void;
+}
+
+export class InboundHandler {
+  private readonly limiter: SlidingWindow;
+  private readonly queue: KeyedQueue;
+  private readonly semaphore: Semaphore;
+  private readonly wait: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly log: (message: string) => void;
+  dropped = 0;
+
+  constructor(private readonly api: CoreApi, private readonly transport: Transport, options: InboundOptions) {
+    this.limiter = new SlidingWindow(options.perMinute, 60_000);
+    this.queue = new KeyedQueue(options.maxQueueDepth);
+    this.semaphore = new Semaphore(options.concurrency);
+    this.wait = options.wait ?? sleep;
+    this.random = options.random ?? Math.random;
+    this.log = options.log ?? (() => undefined);
+  }
+
+  handle(message: MessageLike): void {
+    const payload = buildInbound(message);
+    if (payload === null) return;
+    const key = senderKey(payload);
+    if (!this.limiter.hit(key)) {
+      this.dropped += 1;
+      return;
+    }
+    const accepted = this.queue.enqueue(key, () =>
+      this.semaphore.run(async () => {
+        let replies: string[];
+        try {
+          replies = await this.api.inbound(payload);
+        } catch (error) {
+          const status = error instanceof ApiRequestError ? error.status : 0;
+          this.log(`inbound call failed (status ${status})`);
+          if (status === 0 || status >= 500) {
+            await this.deliver(payload.reply_jid, message.id, ['The service is busy right now. Please try again in a minute.']);
+          }
+          return;
+        }
+        await this.deliver(payload.reply_jid, message.id, replies);
+      }),
+    );
+    if (!accepted) this.dropped += 1;
+  }
+
+  private async deliver(jid: string, messageId: string, replies: string[]): Promise<void> {
+    if (replies.length === 0 || !this.transport.isConnected()) return;
+    try {
+      await this.transport.markRead(messageId, jid);
+    } catch {
+      this.log('markRead failed');
+    }
+    for (const reply of replies) {
+      try {
+        await this.transport.typing(jid, true);
+        await this.wait(jitter(400, 1400, this.random));
+        await this.transport.sendText(jid, reply);
+        await this.transport.typing(jid, false);
+      } catch (error) {
+        this.log(`reply failed: ${(error as Error).message}`);
+        return;
+      }
+    }
+  }
+
+  idle(): Promise<void> {
+    return this.queue.idle();
+  }
+}

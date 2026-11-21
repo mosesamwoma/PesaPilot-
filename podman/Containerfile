@@ -1,0 +1,67 @@
+# ────────────────────────────────────────────────────────
+# Just for fun — Podman/Google Chrome variant, not used for shipping.
+# Same PesaPilot bot, built with a real headless Google Chrome instead
+# of Baileys, so it runs via whatsapp-web.js under Podman.
+# ────────────────────────────────────────────────────────
+#
+# Build:
+#   podman build -t pesapilot .
+
+FROM python:3.12-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PYTHONIOENCODING=utf-8 \
+    PYTHONUTF8=1
+
+RUN apt-get update && apt-get install -y \
+    curl \
+    ca-certificates \
+    gnupg \
+    wget \
+    fontconfig \
+    fonts-noto-color-emoji \
+    fonts-dejavu \
+    && wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+    && apt-get update \
+    && apt-get install -y google-chrome-stable \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+    && apt-get install -y nodejs \
+    && fc-cache -fv \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN node --version && npm --version && google-chrome-stable --version
+
+WORKDIR /app
+
+COPY podman/entrypoint_wwebjs.sh /app/entrypoint_wwebjs.sh
+RUN chmod +x /app/entrypoint_wwebjs.sh
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+
+COPY package*.json ./
+RUN npm ci \
+    && npm cache clean --force
+
+COPY src/ ./src/
+COPY whatsapp/ ./whatsapp/
+
+RUN mkdir -p data/raw data/processed data/sessions \
+    && mkdir -p .wwebjs_auth \
+    && chmod 700 .wwebjs_auth \
+    && chmod 750 data
+# Rootless Podman maps container root to your own unprivileged host user, so
+# no extra USER is set here (a second UID would not match the bind mounts).
+
+ENV NODE_ENV=production
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
+
+ENTRYPOINT ["./entrypoint_wwebjs.sh"]
