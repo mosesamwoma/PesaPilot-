@@ -13,8 +13,10 @@ env_value() {
 PGSQL_USER="${PGSQL_USER:-$(env_value POSTGRES_USER)}"
 PGSQL_PASSWORD="${PGSQL_PASSWORD:-$(env_value POSTGRES_PASSWORD)}"
 PGSQL_DB="${PGSQL_DB:-$(env_value POSTGRES_DB)}"
+PGSQL_PORT="${PGSQL_PORT:-$(env_value POSTGRES_PORT)}"
 PGSQL_USER="${PGSQL_USER:-pesapilot}"
 PGSQL_DB="${PGSQL_DB:-pesapilot-_db}"
+PGSQL_PORT="${PGSQL_PORT:-5432}"
 
 if [ -z "$PGSQL_PASSWORD" ]; then
     echo "No database password set. Run scripts/generate_secrets.sh first (or export PGSQL_PASSWORD)."
@@ -96,7 +98,7 @@ run_psql() {
         if [ "$(id -u)" -eq 0 ]; then
             runuser -u postgres -- psql -v ON_ERROR_STOP=1 "$@"
         else
-            sudo -u postgres psql -v ON_ERROR_STOP=1 "$@"
+            sudo -A -u postgres psql -v ON_ERROR_STOP=1 "$@"
         fi
     else
         psql -v ON_ERROR_STOP=1 "$@"
@@ -110,6 +112,10 @@ run_psql -d postgres <<SQL
 SELECT format('CREATE ROLE %I LOGIN', :'u') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'u') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'u', :'pw') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'d', :'u') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'d') \gexec
+
+SELECT 'CREATE ROLE pp_owner NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pp_owner') \gexec
+SELECT 'CREATE ROLE pp_api NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pp_api') \gexec
+SELECT 'CREATE ROLE pp_worker NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pp_worker') \gexec
 SQL
 
 echo "Role and database ready"
@@ -118,9 +124,23 @@ echo
 echo "==> Applying schema/0001_init.sql..."
 
 if command -v psql >/dev/null 2>&1; then
-    PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
-        -h 127.0.0.1 -p 5432 -U "$PGSQL_USER" -d "$PGSQL_DB" \
-        -f "$SCHEMA_FILE"
+    SCHEMA_COMPLETE=$(PGPASSWORD="$PGSQL_PASSWORD" psql -X -A -t \
+        -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB" \
+        -c "SELECT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'users_self');" 2>/dev/null | tr -d '[:space:]')
+
+    if [ "$SCHEMA_COMPLETE" = "t" ]; then
+        echo "Schema and row-level security policies are already applied."
+    elif PGPASSWORD="$PGSQL_PASSWORD" psql -X -A -t \
+        -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB" \
+        -c "SELECT to_regclass('public.users') IS NOT NULL;" 2>/dev/null | grep -q '^t$'; then
+        echo "Detected a partial schema. Completing row-level security and grants..."
+        sed -n '145,$p' "$SCHEMA_FILE" | PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB"
+    else
+        PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p "${PGSQL_PORT:-5432}" -U "$PGSQL_USER" -d "$PGSQL_DB" \
+            -f "$SCHEMA_FILE"
+    fi
 fi
 
 echo
