@@ -83,10 +83,6 @@ echo -e "${GREEN}All required variables configured${NC}\n"
 echo -e "${YELLOW}Step 2b: Checking database connectivity...${NC}"
 
 _detect_postgres_host() {
-    if [ -f /run/.containerenv ] || [ "$container" = "podman" ]; then
-        echo "host.containers.internal"
-        return
-    fi
     if [ -f /.dockerenv ]; then
         if python -c "import socket; socket.gethostbyname('host.docker.internal')" >/dev/null 2>&1; then
             echo "host.docker.internal"

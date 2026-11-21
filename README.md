@@ -9,7 +9,7 @@ This repository contains two deployments:
 - **Multi-user Docker deployment** — the supported shared-WhatsApp installation, with consent,
   private browser imports, PostgreSQL row-level security, a FastAPI server, worker, and Baileys bot.
 - **Original local PesaPilot stack** — the Streamlit dashboard, Groq analysis modules, raw SMS parser,
-  FastAPI/WhatsApp API, and both Baileys and whatsapp-web.js bot modes.
+  FastAPI/WhatsApp API, and the Baileys bot.
 
 ---
 
@@ -23,7 +23,7 @@ This repository contains two deployments:
 - Multi-user consent, private SMS import links, sessions, and account deletion
 - Per-user PostgreSQL transactions and row-level security
 - Daily, weekly, and monthly summaries
-- Docker and Podman deployment options
+- Docker deployment
 
 ---
 
@@ -33,14 +33,11 @@ This repository contains two deployments:
 - Node.js 22+
 - PostgreSQL 13+
 - Docker + Docker Compose for the container deployment
-- Podman + podman-compose for the optional Podman deployment
 - A [Groq](https://console.groq.com) API key
 - A spare WhatsApp-capable phone number
 - For SMS import: the **SMS Backup & Restore** Android app
 
-Puppeteer browser downloads are disabled in the repository configuration. The Baileys bot does not
-need Chromium. The optional whatsapp-web.js bot requires Chromium, Chrome, Brave, or another supported
-browser.
+Baileys uses WhatsApp's multi-device protocol directly and does not require Chromium or any browser.
 
 ---
 
@@ -56,9 +53,6 @@ source venv/bin/activate
 pip install -r requirements.txt
 npm install
 ```
-
-Puppeteer browser downloads are disabled during `npm install`. Install an available Chromium-based
-browser only if you use the whatsapp-web.js mode.
 
 ## 2. Configure the environment
 
@@ -120,7 +114,7 @@ psql -U postgres -d pesapilot -f schema/0001_init.sql
 ```
 
 PostgreSQL is not started inside the original dashboard container setup. Set `POSTGRES_HOST=auto`
-to let the application detect Docker, Podman, or a bare-metal host.
+to let the application detect Docker or a bare-metal host.
 
 ## 4. Get and parse raw SMS data
 
@@ -196,7 +190,7 @@ The API requires `API_TOKEN`. The dashboard and bot send `Authorization: Bearer 
 
 ## 7. Run the WhatsApp bot
 
-### Option A: Baileys — recommended
+### Baileys
 
 Baileys is lighter and works locally or in Docker.
 
@@ -227,47 +221,6 @@ Build and run the compiled bot:
 ```bash
 npm run build
 npm start
-```
-
-### Option B: whatsapp-web.js
-
-Use this mode for local browser testing only.
-
-Start the API:
-
-```bash
-npm run api
-```
-
-Start the whatsapp-web.js bot:
-
-```bash
-npm run dev:wwebjs
-```
-
-Scan the QR code from a linked WhatsApp device.
-
-Session data persists under `.wwebjs_auth/`.
-
-Build scripts for the original Node entry:
-
-```bash
-npm run typecheck
-npm run build
-npm run start:wwebjs
-```
-
-Puppeteer can detect Chromium, Chrome, Brave, Helium, Edge, Vivaldi, Thorium, and Opera.
-Set a preferred browser:
-
-```bash
-BROWSER_PREFERENCE=brave,chromium npm run dev:wwebjs
-```
-
-Or set an explicit executable:
-
-```bash
-PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium npm run dev:wwebjs
 ```
 
 ---
@@ -350,40 +303,6 @@ PostgreSQL user. SMS and transaction data remain isolated through row-level secu
 
 ---
 
-# Podman
-
-The original Podman setup uses the whatsapp-web.js browser bot and requires PostgreSQL to be
-available on the host.
-
-Prepare directories:
-
-```bash
-scripts/prepare_dirs.sh
-```
-
-Start it:
-
-```bash
-podman compose -f podman/compose.yml up -d --build
-podman compose -f podman/compose.yml logs -f pesapilot
-```
-
-or:
-
-```bash
-podman-compose -f podman/compose.yml up -d --build
-```
-
-The Podman container stores browser session data under `sessions-local/` and data under `data/`.
-
-Stop it:
-
-```bash
-podman compose -f podman/compose.yml down
-```
-
----
-
 # Testing
 
 Test the dashboard with browser access and real SMS data first.
@@ -424,4 +343,4 @@ python -m compileall -q server src whatsapp dashboard
 - Use HTTPS for public deployments
 - Do not expose PostgreSQL or internal APIs directly to the internet
 - Never commit raw SMS XML or the `data/processed/` transaction CSV
-- Review `Caddyfile`, `.env.example`, `docker-compose.yml`, and `podman/compose.yml`
+- Review `Caddyfile`, `.env.example`, and `docker-compose.yml`

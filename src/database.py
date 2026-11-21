@@ -58,10 +58,6 @@ def _running_in_docker() -> bool:
     return os.path.exists('/.dockerenv')
 
 
-def _running_in_podman() -> bool:
-    return os.path.exists('/run/.containerenv') or os.getenv('container') == 'podman'
-
-
 def _resolves(hostname: str) -> bool:
     import socket
     try:
@@ -72,8 +68,6 @@ def _resolves(hostname: str) -> bool:
 
 
 def _detect_postgres_host() -> str:
-    if _running_in_podman():
-        return 'host.containers.internal'
     if _running_in_docker():
         if _resolves('host.docker.internal'):
             return 'host.docker.internal'

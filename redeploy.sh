@@ -30,7 +30,6 @@ rsync -avz --progress --chmod=go-rwx \
   --exclude 'node_modules' \
   --exclude 'venv' \
   --exclude 'dist' \
-  --exclude 'podman/' \
   --exclude 'assets' \
   --exclude '.git' \
   --exclude 'sessions' \
@@ -39,12 +38,8 @@ rsync -avz --progress --chmod=go-rwx \
   --exclude '.baileys_auth' \
   --exclude '*.log' \
   --exclude '__pycache__' \
-  --exclude '.wwebjs_auth' \
-  --exclude '.wwebjs_cache' \
   --exclude '.pytest_cache' \
   "$LOCAL_PATH"/ "$VPS_USER@$VPS_HOST:$VPS_PATH/"
-
-ssh "$VPS_USER@$VPS_HOST" "rm -rf $VPS_PATH/podman && rm -f $VPS_PATH/Containerfile $VPS_PATH/compose.yml $VPS_PATH/.containerignore"
 
 if [ "$DO_BUILD" = true ]; then
   echo "==> Rebuilding and restarting container on VPS..."

@@ -39,7 +39,7 @@ fi
 
 echo "=============================================================="
 echo " PesaPilot — standalone PostgreSQL setup"
-echo " (this does NOT touch Docker or Podman — Postgres runs directly"
+echo " (this does NOT touch Docker — Postgres runs directly"
 echo "  on this machine, as its own system service)"
 echo "=============================================================="
 echo
@@ -137,10 +137,9 @@ echo "  POSTGRES_HOST=127.0.0.1"
 echo "  POSTGRES_PORT=5432"
 echo
 echo "If the app runs inside Docker, set POSTGRES_HOST=host.docker.internal instead of 127.0.0.1."
-echo "If the app runs inside Podman, set POSTGRES_HOST=host.containers.internal instead."
 echo
 echo "PostgreSQL must also be configured to accept connections from your"
-echo "container's network. If Docker/Podman can't reach it, check that"
+echo "container's network. If Docker can't reach it, check that"
 echo "postgresql.conf has listen_addresses='*' and pg_hba.conf allows"
 echo "connections from the container's subnet (typically 172.16.0.0/12"
-echo "for Docker, 10.88.0.0/16 for Podman's default network)."
+echo "for Docker)."

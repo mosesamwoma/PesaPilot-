@@ -5,15 +5,13 @@
   "main": "dist/whatsapp_bot.js",
   "scripts": {
     "start": "node dist/whatsapp_bot.js",
-    "start:wwebjs": "node whatsapp/whatsapp_bot.js",
     "dev": "tsx watch whatsapp/whatsapp_bot.ts",
-    "dev:wwebjs": "node --watch whatsapp/whatsapp_bot.js",
     "build": "tsc",
     "postbuild": "echo '{\"type\":\"module\"}' > dist/package.json",
     "build:watch": "tsc --watch",
     "api": "python -m uvicorn whatsapp.whatsapp_api:app --host 127.0.0.1 --port 8000",
     "clean": "rm -rf dist",
-    "clean:all": "rm -rf dist ./.baileys_auth ./.wwebjs_auth",
+    "clean:all": "rm -rf dist ./.baileys_auth",
     "prebuild": "npm run clean",
     "typecheck": "tsc --noEmit"
   },
@@ -32,7 +30,6 @@
     "groq",
     "financial",
     "baileys",
-    "whatsapp-web.js",
     "typescript"
   ],
   "author": "Moses Amwoma",
@@ -52,14 +49,11 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "puppeteer": "^25.18.1",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
-    "whatsapp-web.js": "^1.34.8"
+    "typescript": "^7.0.2"
   },
   "overrides": {
     "basic-ftp": "6.2.6",
-    "@puppeteer/browsers": "3.2.7",
     "zod": "^4.6.6",
     "minimatch": "^11.0.9",
     "glob": "^14.0.6"
