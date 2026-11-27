@@ -27,3 +27,4 @@ venv/
 .DS_Store
 .vscode/
 .baileys_auth/
+.kilo/agents/data.md
