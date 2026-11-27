@@ -1,5 +1,6 @@
 import os
 import logging
+import re
 import uuid
 from decimal import Decimal
 from datetime import datetime, timedelta, date
@@ -13,6 +14,7 @@ from psycopg2.extras import execute_values, RealDictCursor
 from dotenv import load_dotenv
 
 from src.constants import SPENDING_TYPES
+from src.frames import build_frame
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
 from src.timeutil import now_nairobi, since_nairobi, today_nairobi
@@ -241,6 +243,23 @@ class PostgresDB:
     def insert_transactions(self, df: pd.DataFrame, batch_size: int = 100, overwrite: bool = True) -> int:
         if df.empty:
             return 0
+        local_user = self._fetch_one(
+            "SELECT id FROM users WHERE wa_jid_enc = 'local-dashboard' LIMIT 1"
+        )
+        if local_user is None:
+            local_user = self._fetch_one(
+                "INSERT INTO users (wa_jid_enc, status) "
+                "VALUES ('local-dashboard', 'active') "
+                "ON CONFLICT DO NOTHING RETURNING id"
+            )
+        if local_user is None:
+            local_user = self._fetch_one(
+                "SELECT id FROM users WHERE wa_jid_enc = 'local-dashboard' LIMIT 1"
+            )
+        if local_user is None:
+            raise RuntimeError("Could not create or find the local dashboard user")
+        user_id = str(local_user['id'])
+
         records = df.astype(object).where(pd.notnull(df), None).to_dict(orient='records')
         valid_records = []
         for rec in records:
@@ -260,10 +279,9 @@ class PostgresDB:
         if not valid_records:
             return 0
 
-        columns = ['transaction_id', 'amount', 'balance', 'transaction_cost', 'type', 'recipient',
-                   'merchant_category', 'phone', 'body', 'timestamp',
-                   'readable_date', 'raw_date']
-        update_cols = [c for c in columns if c != 'transaction_id']
+        columns = ['user_id', 'transaction_id', 'occurred_at', 'type', 'amount', 'balance',
+                   'fee', 'counterparty', 'counterparty_phone_masked', 'category']
+        update_cols = [c for c in columns if c not in ('user_id', 'transaction_id')]
         conflict = (
             f"DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in update_cols)}"
             if overwrite else "DO NOTHING"
@@ -271,7 +289,7 @@ class PostgresDB:
         sql = f"""
             INSERT INTO transactions ({', '.join(columns)})
             VALUES %s
-            ON CONFLICT (transaction_id) {conflict}
+            ON CONFLICT (user_id, transaction_id) {conflict}
         """
 
         inserted = 0
@@ -279,18 +297,16 @@ class PostgresDB:
             batch = valid_records[i:i + batch_size]
             values = [
                 (
+                    user_id,
                     rec.get('transaction_id'),
+                    rec.get('timestamp') or rec.get('readable_date') or rec.get('raw_date'),
+                    rec.get('type') or 'debit',
                     float(rec['amount']) if rec.get('amount') is not None else None,
                     float(rec['balance']) if rec.get('balance') is not None else None,
                     float(rec.get('transaction_cost') or 0),
-                    rec.get('type'),
-                    rec.get('recipient'),
-                    rec.get('merchant_category'),
-                    rec.get('phone'),
-                    rec.get('body'),
-                    rec.get('timestamp'),
-                    rec.get('readable_date'),
-                    rec.get('raw_date'),
+                    str(rec.get('recipient') or 'Unknown')[:120],
+                    str(rec.get('phone') or '')[:20] or None,
+                    (re.sub(r'[^a-z]', '', str(rec.get('merchant_category') or 'other').lower()) or 'other')[:20],
                 )
                 for rec in batch
             ]
@@ -381,6 +397,14 @@ class PostgresDB:
         except Exception as e:
             logger.error(f"get_transactions_range failed: {e}")
             return []
+
+    def get_frame(self, days: Optional[int] = None, date_from: Optional[str] = None,
+                  date_to: Optional[str] = None, limit: int = 200000) -> pd.DataFrame:
+        if date_from is not None or date_to is not None:
+            rows = self.get_transactions_range(date_from=date_from, date_to=date_to, limit=limit)
+        else:
+            rows = self.get_transactions(days=days, limit=limit)
+        return build_frame(rows)
 
     def _get_latest_balance(self) -> float:
         try:

@@ -107,6 +107,7 @@ class GroqClient:
         if is_placeholder(api_key):
             raise ValueError("GROQ_API_KEY must be set to your real key (console.groq.com -> API Keys)")
         self.client = Groq(api_key=api_key)
+        self.available = True
 
         self.model_fast = os.getenv('LLM_MODEL_FAST', 'openai/gpt-oss-20b')
         self.model_smart = os.getenv('LLM_MODEL_SMART', 'openai/gpt-oss-120b')
@@ -241,7 +242,7 @@ Answer the user's question conversationally and helpfully. Apply Rules 1-7 where
         user = f"Financial context:\n{context}\n\nQuestion: {question}" if context else question
         return self._cached_chat(system, user, ttl=TTL_CHAT, model=self.model_fast)
 
-    def generate_chart_spec(self, description: str, system_prompt: str) -> str:
+    def generate_chart_spec(self, system_prompt: str, description: str) -> str:
         return self._cached_chat(system_prompt, description, ttl=TTL_CHAT, model=self.model_fast, max_tokens=400)
 
     def budget_plan(self, context: str = "") -> str:
@@ -299,6 +300,24 @@ You are explaining transactions an ML model flagged as unusual FOR THIS SPECIFIC
         ]
         user = "Flagged transactions:\n" + "\n".join(lines)
         return self._cached_chat(system, user, ttl=TTL_INSIGHTS, model=self.model_fast)
+
+    def chart_commentary(self, description: str, facts: str) -> str:
+        system = KENYA_SYSTEM_PROMPT + """
+
+You are adding a short caption under a chart. Use ONLY the verified facts provided; never invent numbers.
+Write 2 sentences, maximum 55 words: the most useful insight first, then one practical suggestion.
+No headers, no bullets, no emojis."""
+        user = f"Chart requested: {sanitize_for_prompt(description, 200)}\nVerified facts:\n{facts}"
+        return self._cached_chat(system, user, ttl=TTL_CHAT, model=self.model_fast, max_tokens=500)
+
+    def health_coach(self, facts: str) -> str:
+        system = KENYA_SYSTEM_PROMPT + """
+
+You are the user's money coach. You are given a computed financial health score and facts verified from
+their transaction data. Explain the score in plain language, celebrate the strongest area first, then
+identify the weakest areas with their exact numbers, and give concrete next steps. Never invent or recompute
+numbers. Keep the answer concise."""
+        return self._cached_chat(system, facts, ttl=TTL_INSIGHTS, model=self.model_smart, max_tokens=1800)
 
     def budget_alert_message(self, alert: dict) -> str:
         category = sanitize_for_prompt(alert.get('category') or 'this category', 40).title()

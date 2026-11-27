@@ -5,7 +5,7 @@
   "main": "dist/whatsapp_bot.js",
   "scripts": {
     "start": "node dist/whatsapp_bot.js",
-    "dev": "tsx watch whatsapp/whatsapp_bot.ts",
+    "dev": "npm run build && node --watch dist/whatsapp_bot.js",
     "build": "tsc",
     "postbuild": "echo '{\"type\":\"module\"}' > dist/package.json",
     "build:watch": "tsc --watch",

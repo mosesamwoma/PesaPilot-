@@ -15,6 +15,7 @@ from src.sql_guard import is_safe_select_sql
 from src import forecasting
 from src import anomaly_detector
 from src import budget_monitor
+from src import insights as insight_engine
 from src.timeutil import report_window, window_before
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,27 @@ class MpesaAnalyzer:
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    def get_frame(self, days: Optional[int] = None) -> pd.DataFrame:
+        key = f'frame_{days}'
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+        frame = self.db.get_frame(days=days)
+        self._cache_set(key, frame)
+        return frame
+
+    def get_health(self) -> Dict:
+        return insight_engine.financial_health(self.get_frame())
+
+    def get_recurring(self, include_lapsed: bool = False) -> List[Dict]:
+        return insight_engine.detect_recurring(self.get_frame(), include_lapsed=include_lapsed)
+
+    def get_runway(self) -> Dict:
+        return insight_engine.runway(self.get_frame())
+
+    def get_smart_alerts(self) -> List[Dict]:
+        return insight_engine.smart_alerts(self.get_frame())
 
     def build_context_string(self, days: Optional[int] = None) -> str:
         try:
