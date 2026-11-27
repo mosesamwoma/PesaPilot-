@@ -25,3 +25,5 @@ venv/
 *.dump
 *.sql.gz
 .DS_Store
+.vscode/
+.baileys_auth/
