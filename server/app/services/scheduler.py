@@ -80,7 +80,7 @@ class Scheduler:
         local = clock.now_nairobi(now)
         iso = local.isocalendar()
         key = f"{iso[0]}-W{iso[1]:02d}"
-        if local.weekday() == 0 and 8 <= local.hour < 10 and self._last_weekly_key != key:
+        if local.weekday() == 0 and local.hour >= 8 and self._last_weekly_key != key:
             try:
                 enqueue_weekly_summaries(self.db, self.jitter_minutes, now)
                 self._last_weekly_key = key

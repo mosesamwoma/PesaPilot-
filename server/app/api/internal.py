@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -74,7 +75,9 @@ def create_internal_app(settings: InternalSettings | None = None, db: Database |
 
     @app.get("/healthz")
     def healthz():
-        return {"ok": database.ping()}
+        if not database.ping():
+            return JSONResponse(status_code=503, content={"ok": False})
+        return {"ok": True}
 
     @app.post("/internal/inbound", dependencies=[Depends(require_internal)])
     def inbound(body: InboundIn):

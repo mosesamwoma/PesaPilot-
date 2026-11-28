@@ -61,7 +61,7 @@ def _parse_payload(payload: object, now: datetime) -> list[ParsedTransaction]:
     return parsed
 
 
-def process_next_batch(db: Database) -> bool:
+def process_next_batch(db: Database, max_transactions: int = 100_000) -> bool:
     batch = _claim(db)
     if batch is None:
         return False
@@ -79,6 +79,11 @@ def process_next_batch(db: Database) -> bool:
 
     with db.tx(batch["user_id"]) as conn:
         returned = 0
+        stored = conn.execute("SELECT count(*) AS n FROM transactions").fetchone()["n"]
+        room = max(0, max_transactions - stored)
+        if len(unique) > room:
+            rejected += len(unique) - room
+            unique = unique[:room]
         if unique:
             rows = conn.execute(
                 "INSERT INTO transactions (user_id, transaction_id, occurred_at, type, amount, balance, fee, "
@@ -128,7 +133,8 @@ def finalize_imports(db: Database) -> int:
             "RETURNING id, user_id, inserted, updated, duplicates, rejected, messages_received"
         ).fetchall()
     for row in rows:
-        _announce(db, row)
+        if row["messages_received"] > 0:
+            _announce(db, row)
     return len(rows)
 
 

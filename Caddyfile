@@ -1,3 +1,13 @@
+{
+	servers {
+		timeouts {
+			read_header 15s
+			read_body 3m
+			idle 2m
+		}
+	}
+}
+
 {$PP_DOMAIN} {
 	encode zstd gzip
 

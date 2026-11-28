@@ -49,13 +49,14 @@ CREATE TABLE imports (
     rejected integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    completed_at timestamptz
+    completed_at timestamptz,
+    UNIQUE (id, user_id)
 );
 CREATE INDEX idx_imports_user_created ON imports(user_id, created_at DESC);
 
 CREATE TABLE import_batches (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    import_id uuid NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+    import_id uuid NOT NULL,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     seq integer NOT NULL CHECK (seq >= 0),
     message_count integer NOT NULL CHECK (message_count >= 0),
@@ -64,7 +65,8 @@ CREATE TABLE import_batches (
     attempts integer NOT NULL DEFAULT 0,
     lease_until timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (import_id, seq)
+    UNIQUE (import_id, seq),
+    FOREIGN KEY (import_id, user_id) REFERENCES imports (id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX idx_import_batches_claim ON import_batches(status, created_at) WHERE status IN ('pending', 'processing');
 
@@ -80,12 +82,14 @@ CREATE TABLE transactions (
     counterparty text NOT NULL CHECK (char_length(counterparty) <= 120),
     counterparty_phone_masked text CHECK (char_length(counterparty_phone_masked) <= 20),
     category text NOT NULL CHECK (category ~ '^[a-z]{3,20}$'),
-    import_id uuid REFERENCES imports(id) ON DELETE SET NULL,
+    import_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (user_id, transaction_id)
+    UNIQUE (user_id, transaction_id),
+    FOREIGN KEY (import_id, user_id) REFERENCES imports (id, user_id) ON DELETE SET NULL (import_id)
 );
 CREATE INDEX idx_transactions_user_time ON transactions(user_id, occurred_at DESC);
 CREATE INDEX idx_transactions_user_category ON transactions(user_id, category);
+CREATE INDEX idx_transactions_import ON transactions(import_id) WHERE import_id IS NOT NULL;
 
 CREATE TABLE budgets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -95,17 +99,19 @@ CREATE TABLE budgets (
     limit_amount numeric(14, 2) NOT NULL CHECK (limit_amount > 0 AND limit_amount <= 1000000000),
     alert_pct integer NOT NULL DEFAULT 80 CHECK (alert_pct BETWEEN 1 AND 100),
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (user_id, category, period)
+    UNIQUE (user_id, category, period),
+    UNIQUE (id, user_id)
 );
 
 CREATE TABLE budget_alerts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    budget_id uuid NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+    budget_id uuid NOT NULL,
     period_start date NOT NULL,
     level text NOT NULL CHECK (level IN ('warning', 'over')),
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (budget_id, period_start, level)
+    UNIQUE (budget_id, period_start, level),
+    FOREIGN KEY (budget_id, user_id) REFERENCES budgets (id, user_id) ON DELETE CASCADE
 );
 
 CREATE TABLE outbox (
@@ -280,11 +286,25 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION resolve_session(p_hash bytea) RETURNS uuid
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog
+CREATE FUNCTION resolve_session(p_hash bytea, p_ttl_seconds integer) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog
 AS $$
-    SELECT s.user_id FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = p_hash AND s.expires_at > now() AND u.status = 'active'
+DECLARE
+    v_user uuid;
+BEGIN
+    IF p_ttl_seconds < 60 OR p_ttl_seconds > 7200 THEN
+        RAISE EXCEPTION 'invalid ttl';
+    END IF;
+    SELECT s.user_id INTO v_user FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = p_hash AND s.expires_at > now() AND u.status = 'active';
+    IF v_user IS NULL THEN
+        RETURN NULL;
+    END IF;
+    UPDATE sessions SET expires_at = least(now() + make_interval(secs => p_ttl_seconds), created_at + interval '6 hours')
+        WHERE token_hash = p_hash
+        AND expires_at < least(now() + make_interval(secs => p_ttl_seconds), created_at + interval '6 hours') - interval '30 seconds';
+    RETURN v_user;
+END;
 $$;
 
 CREATE FUNCTION delete_current_user() RETURNS boolean
@@ -338,7 +358,7 @@ $$;
 REVOKE ALL ON FUNCTION identify_user(bytea[], text, boolean, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION issue_link(uuid, bytea, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION exchange_link(bytea, bytea, integer) FROM PUBLIC;
-REVOKE ALL ON FUNCTION resolve_session(bytea) FROM PUBLIC;
+REVOKE ALL ON FUNCTION resolve_session(bytea, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION delete_current_user() FROM PUBLIC;
 REVOKE ALL ON FUNCTION list_users_for(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION purge_expired() FROM PUBLIC;
@@ -346,7 +366,7 @@ REVOKE ALL ON FUNCTION current_user_id() FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION current_user_id() TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION exchange_link(bytea, bytea, integer) TO pp_api;
-GRANT EXECUTE ON FUNCTION resolve_session(bytea) TO pp_api;
+GRANT EXECUTE ON FUNCTION resolve_session(bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION delete_current_user() TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION identify_user(bytea[], text, boolean, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION issue_link(uuid, bytea, integer) TO pp_worker;

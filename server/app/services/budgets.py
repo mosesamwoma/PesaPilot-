@@ -18,7 +18,10 @@ def parse_amount(raw: str) -> Decimal | None:
         return None
     if not value.is_finite() or value <= 0 or value > MAX_BUDGET:
         return None
-    return value.quantize(Decimal("0.01"))
+    rounded = value.quantize(Decimal("0.01"))
+    if rounded <= 0:
+        return None
+    return rounded
 
 
 def set_budget(conn: psycopg.Connection, user_id: UUID, category: str, limit: Decimal,

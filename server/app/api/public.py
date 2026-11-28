@@ -62,6 +62,7 @@ def create_public_app(settings: PublicSettings | None = None, db: Database | Non
     ip_limiter = SlidingWindowLimiter(settings.rate_per_minute, 60)
     exchange_limiter = SlidingWindowLimiter(settings.exchange_per_minute, 60)
     user_batch_limiter = SlidingWindowLimiter(600, 60)
+    user_limiter = SlidingWindowLimiter(settings.rate_per_minute * 5, 60)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -85,14 +86,18 @@ def create_public_app(settings: PublicSettings | None = None, db: Database | Non
         if not ip_limiter.hit(client_ip(request)):
             raise HTTPException(status_code=429, detail="Too many requests") from None
 
-    def current_user(request: Request, _rl: None = Depends(rate_limit)) -> UUID:
+    def current_user(request: Request) -> UUID:
         header = request.headers.get("authorization", "")
         scheme, _, token = header.partition(" ")
-        if scheme.lower() != "bearer" or not token:
-            raise HTTPException(status_code=401, detail="Unauthorized") from None
-        user_id = auth.resolve_session(database, token.strip())
+        user_id = None
+        if scheme.lower() == "bearer" and token:
+            user_id = auth.resolve_session(database, token.strip(), settings.limits.session_ttl_seconds)
         if user_id is None:
+            if not ip_limiter.hit(client_ip(request)):
+                raise HTTPException(status_code=429, detail="Too many requests") from None
             raise HTTPException(status_code=401, detail="Unauthorized") from None
+        if not user_limiter.hit(str(user_id)):
+            raise HTTPException(status_code=429, detail="Too many requests") from None
         return user_id
 
     @app.get("/healthz")
@@ -163,24 +168,55 @@ def create_public_app(settings: PublicSettings | None = None, db: Database | Non
 
     @app.get("/v1/me/export")
     def export(user_id: UUID = Depends(current_user)):
+        columns = (
+            "id, transaction_id, occurred_at, type, amount, balance, fee, counterparty, "
+            "counterparty_phone_masked, category"
+        )
+
         def generate() -> Iterator[bytes]:
             with database.tx(user_id) as conn:
                 audit(conn, "export_requested", user_id)
-                yield b'{"transactions":['
-                first = True
-                with conn.cursor(name="export_cursor") as cursor:
-                    cursor.itersize = 500
-                    cursor.execute(
-                        "SELECT transaction_id, occurred_at, type, amount, balance, fee, counterparty, "
-                        "counterparty_phone_masked, category FROM transactions ORDER BY occurred_at LIMIT %s",
-                        (settings.limits.max_export_rows,),
-                    )
-                    for row in cursor:
-                        item = {k: (str(v) if k in ("amount", "balance", "fee") and v is not None
-                                    else v.isoformat() if k == "occurred_at" else v) for k, v in row.items()}
-                        yield (b"" if first else b",") + json.dumps(item, ensure_ascii=False).encode("utf-8")
-                        first = False
-                yield b"]}"
+            yield b'{"transactions":['
+            first = True
+            remaining = settings.limits.max_export_rows
+            cursor_key = None
+            while remaining > 0:
+                page = min(1000, remaining)
+                with database.tx(user_id) as conn:
+                    if cursor_key is None:
+                        rows = conn.execute(
+                            f"SELECT {columns} FROM transactions ORDER BY occurred_at, id LIMIT %s", (page,)
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            f"SELECT {columns} FROM transactions WHERE (occurred_at, id) > (%s, %s) "
+                            "ORDER BY occurred_at, id LIMIT %s",
+                            (cursor_key[0], cursor_key[1], page),
+                        ).fetchall()
+                if not rows:
+                    break
+                chunk = []
+                for row in rows:
+                    item = {
+                        "transaction_id": row["transaction_id"],
+                        "occurred_at": row["occurred_at"].isoformat(),
+                        "type": row["type"],
+                        "amount": str(row["amount"]),
+                        "balance": str(row["balance"]) if row["balance"] is not None else None,
+                        "fee": str(row["fee"]),
+                        "counterparty": row["counterparty"],
+                        "counterparty_phone_masked": row["counterparty_phone_masked"],
+                        "category": row["category"],
+                    }
+                    chunk.append(json.dumps(item, ensure_ascii=False))
+                yield ((b"" if first else b",") + ",".join(chunk).encode("utf-8"))
+                first = False
+                last = rows[-1]
+                cursor_key = (last["occurred_at"], last["id"])
+                remaining -= len(rows)
+                if len(rows) < page:
+                    break
+            yield b"]}"
 
         return StreamingResponse(
             generate(), media_type="application/json",

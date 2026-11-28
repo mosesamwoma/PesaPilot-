@@ -111,6 +111,7 @@ services:
     environment:
       <<: *server-db
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+      PP_MAX_TRANSACTIONS_PER_USER: ${PP_MAX_TRANSACTIONS_PER_USER:-100000}
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [db_net]

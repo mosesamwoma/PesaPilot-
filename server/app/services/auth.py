@@ -22,9 +22,9 @@ def exchange_link(db: Database, link_token: str, limits: Limits) -> tuple[str, U
     return session_token, user_id
 
 
-def resolve_session(db: Database, session_token: str) -> UUID | None:
+def resolve_session(db: Database, session_token: str, ttl_seconds: int) -> UUID | None:
     if not valid_token_shape(session_token):
         return None
     with db.tx() as conn:
-        row = conn.execute("SELECT resolve_session(%s) AS user_id", (hash_token(session_token),)).fetchone()
+        row = conn.execute("SELECT resolve_session(%s, %s) AS user_id", (hash_token(session_token), ttl_seconds)).fetchone()
     return row["user_id"]

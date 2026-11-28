@@ -23,7 +23,7 @@ SYSTEM_PROMPT = (
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tool: Literal["summary", "categories", "top", "recent", "balance", "budgets", "upload", "help", "none"]
-    days: int | None = Field(default=None, ge=1, le=365)
+    days: int | None = Field(default=None, ge=1, le=365, strict=True)
 
 
 def route(api_key: str, model: str, text: str, client: httpx.Client | None = None) -> Decision | None:

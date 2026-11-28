@@ -18,9 +18,9 @@ def _handle_signal(_signum, _frame) -> None:
     _stop = True
 
 
-def run_once(db: Database, max_batches: int = 20) -> int:
+def run_once(db: Database, max_batches: int = 20, max_transactions: int = 100_000) -> int:
     processed = 0
-    while processed < max_batches and ingest.process_next_batch(db):
+    while processed < max_batches and ingest.process_next_batch(db, max_transactions):
         processed += 1
     ingest.finalize_imports(db)
     return processed
@@ -37,7 +37,7 @@ def main() -> None:
     logger.info("worker started")
     while not _stop:
         try:
-            processed = run_once(db)
+            processed = run_once(db, max_transactions=settings.limits.max_transactions_per_user)
             scheduler.tick()
         except Exception:
             logger.exception("worker cycle failed")

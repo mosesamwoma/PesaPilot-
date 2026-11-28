@@ -5,7 +5,7 @@ import re
 import secrets
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -62,17 +62,20 @@ class SlidingWindowLimiter:
         self.max_events = max_events
         self.window = window_seconds
         self.max_keys = max_keys
-        self._events: dict[str, deque[float]] = defaultdict(deque)
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def hit(self, key: str) -> bool:
         now = time.monotonic()
         with self._lock:
-            if len(self._events) >= self.max_keys and key not in self._events:
-                self._evict(now)
+            events = self._events.get(key)
+            if events is None:
                 if len(self._events) >= self.max_keys:
-                    return False
-            events = self._events[key]
+                    self._evict(now)
+                events = deque()
+                self._events[key] = events
+            else:
+                self._events.move_to_end(key)
             while events and now - events[0] > self.window:
                 events.popleft()
             if len(events) >= self.max_events:
@@ -83,3 +86,5 @@ class SlidingWindowLimiter:
     def _evict(self, now: float) -> None:
         for key in [k for k, v in self._events.items() if not v or now - v[-1] > self.window]:
             del self._events[key]
+        while len(self._events) >= self.max_keys:
+            self._events.popitem(last=False)

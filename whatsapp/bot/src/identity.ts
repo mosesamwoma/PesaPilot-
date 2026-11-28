@@ -54,7 +54,7 @@ export function buildInbound(message: MessageLike): InboundPayload | null {
   const phoneJid = [primary, alt].find((p) => p !== null && p.kind === 'pn');
   const replyJid = phoneJid ? phoneJid.jid : primary.jid;
 
-  const text = message.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 1000);
+  const text = message.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ' ').replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, ' ').trim().slice(0, 1000);
   if (text === '' || !/^[A-Za-z0-9_.:-]{3,120}$/.test(message.id)) return null;
   return { ids, reply_jid: replyJid, message_id: message.id, text };
 }

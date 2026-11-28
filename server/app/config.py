@@ -24,6 +24,16 @@ def _required(name: str, min_length: int = 1) -> str:
     return value
 
 
+_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{2,5})?$")
+
+
+def _required_plain(name: str) -> str:
+    value = _env(name)
+    if not value:
+        raise ConfigError(f"{name} is missing")
+    return value
+
+
 def _random_secret(name: str, min_length: int) -> str:
     value = _env(name)
     if len(value) < min_length or len(set(value)) < 12:
@@ -108,6 +118,7 @@ class Limits:
     link_ttl_seconds: int = 900
     session_ttl_seconds: int = 1800
     max_export_rows: int = 500_000
+    max_transactions_per_user: int = 100_000
 
 
 @dataclass(frozen=True)
@@ -156,19 +167,20 @@ def _limits() -> Limits:
         link_ttl_seconds=_int("PP_LINK_TTL_SECONDS", 900, 60, 3600),
         session_ttl_seconds=_int("PP_SESSION_TTL_SECONDS", 1800, 60, 7200),
         max_export_rows=_int("PP_MAX_EXPORT_ROWS", 500_000, 100, 5_000_000),
+        max_transactions_per_user=_int("PP_MAX_TRANSACTIONS_PER_USER", 100_000, 100, 5_000_000),
     )
 
 
 def _base_url() -> str:
-    url = _required("PP_PUBLIC_BASE_URL").rstrip("/")
+    url = _required_plain("PP_PUBLIC_BASE_URL").rstrip("/")
     if not re.match(r"^https://[A-Za-z0-9.-]+(:\d{2,5})?$", url) and not re.match(r"^http://(localhost|127\.0\.0\.1)(:\d{2,5})?$", url):
         raise ConfigError("PP_PUBLIC_BASE_URL must be https://host (http is allowed only for localhost)")
     return url
 
 
 def load_public() -> PublicSettings:
-    hosts = tuple(h.strip().lower() for h in _required("PP_ALLOWED_HOSTS").split(",") if h.strip())
-    if not hosts or "*" in hosts:
+    hosts = tuple(h.strip().lower() for h in _required_plain("PP_ALLOWED_HOSTS").split(",") if h.strip())
+    if not hosts or any(not _HOST_RE.fullmatch(h) for h in hosts):
         raise ConfigError("PP_ALLOWED_HOSTS must list explicit hostnames")
     return PublicSettings(
         db=_db("pp_api", "PP_API_DB_PASSWORD"),
@@ -182,10 +194,14 @@ def load_public() -> PublicSettings:
 
 
 def load_internal() -> InternalSettings:
+    encryption_key = _key("PP_ENCRYPTION_KEY")
+    hmac_key = _key("PP_HMAC_KEY")
+    if encryption_key == hmac_key:
+        raise ConfigError("PP_ENCRYPTION_KEY and PP_HMAC_KEY must be different")
     return InternalSettings(
         db=_db("pp_worker", "PP_WORKER_DB_PASSWORD"),
-        encryption_key=_key("PP_ENCRYPTION_KEY"),
-        hmac_key=_key("PP_HMAC_KEY"),
+        encryption_key=encryption_key,
+        hmac_key=hmac_key,
         internal_token=_random_secret("PP_INTERNAL_TOKEN", 32),
         public_base_url=_base_url(),
         limits=_limits(),

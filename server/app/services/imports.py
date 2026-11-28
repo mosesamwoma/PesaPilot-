@@ -3,6 +3,7 @@ from uuid import UUID
 
 from app.config import Limits
 from app.db import Database, audit
+from app.mpesa.parser import sanitize_text
 
 
 class LimitError(Exception):
@@ -19,6 +20,12 @@ class ConflictError(Exception):
 
 def create_import(db: Database, user_id: UUID, limits: Limits) -> dict:
     with db.tx(user_id) as conn:
+        conn.execute(
+            "UPDATE imports SET status = 'closed', updated_at = now() "
+            "WHERE status = 'open' AND updated_at < now() - interval '10 minutes'"
+        )
+    with db.tx(user_id) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 7))", (str(user_id),))
         open_count = conn.execute(
             "SELECT count(*) AS n FROM imports WHERE status IN ('open', 'closed')"
         ).fetchone()["n"]
@@ -42,7 +49,8 @@ def create_import(db: Database, user_id: UUID, limits: Limits) -> dict:
 
 
 def add_batch(db: Database, user_id: UUID, import_id: UUID, seq: int, messages: list[dict], limits: Limits) -> dict:
-    payload = json.dumps(messages, separators=(",", ":"), ensure_ascii=False)
+    cleaned = [{"t": m["t"], "b": sanitize_text(m["b"]).strip()} for m in messages]
+    payload = json.dumps(cleaned, separators=(",", ":"), ensure_ascii=True)
     with db.tx(user_id) as conn:
         imp = conn.execute(
             "SELECT status, messages_received FROM imports WHERE id = %s FOR UPDATE", (str(import_id),)

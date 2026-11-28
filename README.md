@@ -55,7 +55,7 @@ All services run from one image (`Dockerfile`) and start through `entrypoint_bai
 ### Import flow
 
 1. The user sends `upload`. The bot replies with a link: `https://your-domain/u#t=<token>`. The token lives in the URL fragment, so it never reaches server logs or link-preview fetchers.
-2. The page exchanges it once for a 30-minute session held in memory.
+2. The page exchanges it once for a session held in memory. It stays valid while the upload is active (30 minutes idle, 6 hours at most).
 3. The browser streams the SMS backup XML and keeps only inbound M-Pesa messages (about 25% of a typical file). Nothing else leaves the device.
 4. Messages are uploaded in batches of up to 500. The worker claims batches with `FOR UPDATE SKIP LOCKED`, re-parses every message on the server (the browser is never trusted), and merges rows with `ON CONFLICT`. Raw SMS text is discarded as soon as a batch is processed.
 5. The bot confirms in WhatsApp: "Import finished: N new transactions added."

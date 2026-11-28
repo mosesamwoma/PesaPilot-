@@ -47,20 +47,20 @@ export class InboundHandler {
           const status = error instanceof ApiRequestError ? error.status : 0;
           this.log(`inbound call failed (status ${status})`);
           if (status === 0 || status >= 500) {
-            await this.deliver(payload.reply_jid, message.id, ['The service is busy right now. Please try again in a minute.']);
+            await this.deliver(payload.reply_jid, message, ['The service is busy right now. Please try again in a minute.']);
           }
           return;
         }
-        await this.deliver(payload.reply_jid, message.id, replies);
+        await this.deliver(payload.reply_jid, message, replies);
       }),
     );
     if (!accepted) this.dropped += 1;
   }
 
-  private async deliver(jid: string, messageId: string, replies: string[]): Promise<void> {
+  private async deliver(jid: string, message: MessageLike, replies: string[]): Promise<void> {
     if (replies.length === 0 || !this.transport.isConnected()) return;
     try {
-      await this.transport.markRead(messageId, jid);
+      await this.transport.markRead(message.id, message.remoteJid);
     } catch {
       this.log('markRead failed');
     }

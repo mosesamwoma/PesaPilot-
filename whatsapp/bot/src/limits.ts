@@ -14,9 +14,14 @@ export class SlidingWindow {
     const current = this.now();
     if (this.events.size >= this.maxKeys && !this.events.has(key)) {
       this.evict(current);
-      if (this.events.size >= this.maxKeys) return false;
+      while (this.events.size >= this.maxKeys) {
+        const oldest = this.events.keys().next().value;
+        if (oldest === undefined) break;
+        this.events.delete(oldest);
+      }
     }
     const recent = (this.events.get(key) ?? []).filter((t) => current - t < this.windowMs);
+    this.events.delete(key);
     if (recent.length >= this.maxEvents) {
       this.events.set(key, recent);
       return false;

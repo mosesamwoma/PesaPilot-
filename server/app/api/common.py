@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 
 from fastapi import FastAPI, Request
@@ -116,7 +117,14 @@ class BodyLimitMiddleware:
 
 
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    host = request.client.host if request.client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False).network_address)
+    return str(address)
 
 
 def install_error_handlers(app: FastAPI) -> None:

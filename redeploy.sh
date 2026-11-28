@@ -32,6 +32,9 @@ rsync -avz --progress --chmod=go-rwx \
   --exclude 'dist' \
   --exclude 'assets' \
   --exclude '.git' \
+  --include '.env.example' \
+  --exclude '.env' \
+  --exclude '.env.*' \
   --exclude 'sessions' \
   --exclude 'data/raw' \
   --exclude '*.xml' \

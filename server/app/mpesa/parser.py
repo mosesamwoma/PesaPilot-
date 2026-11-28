@@ -112,33 +112,39 @@ class ParsedTransaction:
 
 
 def sanitize_text(text: str) -> str:
-    return _CONTROL_CHARS_RE.sub(" ", text or "")
+    cleaned = _CONTROL_CHARS_RE.sub(" ", text or "")
+    return cleaned.encode("utf-8", "replace").decode("utf-8")
 
 
 def _decimal(raw: str) -> Decimal | None:
+    if len(raw) > 24:
+        return None
     try:
         value = Decimal(raw.replace(",", ""))
     except InvalidOperation:
         return None
     if not value.is_finite():
         return None
-    return value.quantize(Decimal("0.01"))
+    try:
+        return value.quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
 
 
 def _extract_amount(body: str) -> Decimal | None:
-    values = []
-    for m in re.finditer(r"(?<![A-Za-z0-9])" + _MONEY_RE, body, re.IGNORECASE):
-        value = _decimal(m.group(1))
-        if value is not None:
-            values.append(value)
-    if not values:
+    matches = list(re.finditer(r"(?<![A-Za-z0-9])" + _MONEY_RE, body, re.IGNORECASE))
+    if not matches:
         return None
-    if values[0] > 0:
-        return values[0]
-    for v in values[1:]:
-        if v > 0:
-            return v
-    return values[0]
+    first = _decimal(matches[0].group(1))
+    if first is None:
+        return None
+    if first > 0:
+        return first
+    for m in matches[1:]:
+        value = _decimal(m.group(1))
+        if value is not None and value > 0:
+            return value
+    return first
 
 
 def _extract_fee(body: str) -> Decimal:
@@ -258,6 +264,11 @@ def _categorize(body: str, counterparty: str, tx_type: str, has_phone: bool) -> 
         return "utilities"
     if has_phone and not account_match and tx_type in ("payment", "transfer"):
         return "personal"
+    if tx_type == "payment" and not account_match:
+        if re.search(r"\bpaid to\b", body_lower):
+            return "business"
+        if re.search(r"\bsent to\b", body_lower):
+            return "personal"
     return "other"
 
 

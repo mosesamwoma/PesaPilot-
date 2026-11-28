@@ -58,10 +58,11 @@ def process_inbound(db: Database, crypto: Crypto, settings: InternalSettings, id
     identities = validate_identities(ids)
     clean_text = sanitize_text(text or "").strip()[:500]
 
+    dedupe_key = crypto.identity_hash("msg", f"{identities[0][0]}:{identities[0][1]}:{message_id}").hex()
     with db.tx() as conn:
         fresh = conn.execute(
             "INSERT INTO inbound_dedupe (message_id) VALUES (%s) ON CONFLICT DO NOTHING RETURNING message_id",
-            (message_id,),
+            (dedupe_key,),
         ).fetchone()
     if not fresh:
         return []
