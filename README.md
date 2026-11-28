@@ -220,10 +220,13 @@ Also back up `.env` (especially the three keys) and `./sessions` (the WhatsApp l
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install --require-hashes -r requirements.txt
-npm ci --ignore-scripts && npm run typecheck && npm run build:all
+pip install -r requirements.txt
+npm ci --ignore-scripts
+npm run typecheck && npm run build
+npm --prefix web ci --ignore-scripts
+npm --prefix web run typecheck && npm --prefix web run build
 ```
-Run the pieces with `npm run api`, `npm run upload`, `npm run worker`, `npm run dashboard` and `npm run dev` (the bot). To refresh dependencies, edit `requirements.in` and run `pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements.txt requirements.in`.
+The root and `web/` directories are separate npm packages: the root builds the WhatsApp bot, while `web/` builds the browser upload page. The root `requirements.txt` pins direct Python dependencies but is not a hash-locked requirements file; the server's hash-locked dependencies are in `server/requirements.txt`.
 
 ## Troubleshooting
 
