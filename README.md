@@ -22,9 +22,6 @@ New in the multi-user edition:
 - Opt-in scheduled summaries (`daily on`, `weekly on`, `monthly on`), sent with random delays so the bot never sends bursts.
 - Per-user daily limit on AI-powered answers, and global limits on sign-ups and imports.
 
-![Dashboard](assets/1.png)
-![Heatmap and amount distribution](assets/2.png)
-
 ## How it works
 
 ```
