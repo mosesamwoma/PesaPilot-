@@ -111,6 +111,89 @@ docker compose run --rm migrate migrate
 There is no down migration. Take a snapshot before schema changes and restore
 from that snapshot only on a stopped/empty target database.
 
+## Run locally without Docker
+
+Use this before involving Caddy, WhatsApp or the bot. It uses the same APIs and
+`src` code as production. Install dependencies and build the browser assets once:
+
+```bash
+.venv/bin/pip install -r requirements.txt
+(cd web && npm ci --ignore-scripts && npm run build)
+```
+
+Create a throwaway database, then apply the schema. Never point these commands at
+a live database:
+
+```bash
+sudo -u postgres createdb pp_local_test
+PP_DB_NAME=pp_local_test PP_DB_HOST=127.0.0.1 .venv/bin/python scripts/migrate.py
+```
+
+Run each service in its own terminal. Every command overrides `.env` so it uses
+localhost instead of the Docker gateway:
+
+```bash
+# public API: http://localhost:8000
+PP_DB_NAME=pp_local_test PP_DB_HOST=127.0.0.1 PP_DB_ROLE=pp_api \
+PP_PUBLIC_BASE_URL=http://localhost:8000 PP_ALLOWED_HOSTS=localhost,127.0.0.1 \
+.venv/bin/python -m uvicorn app.api.public:app_factory --factory \
+  --host 127.0.0.1 --port 8000 --no-server-header
+
+# core API: http://localhost:8001 (the bot normally calls this)
+PP_DB_NAME=pp_local_test PP_DB_HOST=127.0.0.1 PP_DB_ROLE=pp_worker \
+PP_PUBLIC_BASE_URL=http://localhost:8000 \
+.venv/bin/python -m uvicorn app.api.internal:app_factory --factory \
+  --host 127.0.0.1 --port 8001 --no-server-header
+
+# batch importer and scheduled work
+PP_DB_NAME=pp_local_test PP_DB_HOST=127.0.0.1 PP_DB_ROLE=pp_worker \
+PP_PUBLIC_BASE_URL=http://localhost:8000 \
+.venv/bin/python -m app.worker
+```
+
+`POST /internal/inbound` returns bot replies directly in its JSON response. The
+outbox is for messages started by the server, such as weekly summaries. To test
+onboarding, send the invite code from `.env`, then `I AGREE`, then a 4-12 digit
+PIN to the core API. Send `upload` and the PIN again to get a private upload URL.
+
+Check that the APIs are up with:
+
+```bash
+curl -H 'Host: localhost' http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8001/healthz
+```
+
+Stop the three background terminals with Ctrl+C. The public API automatically
+serves either `web_dist/` or the locally built `web/dist/`.
+
+### Link WhatsApp locally
+
+With the core API still running, start the bot in a fourth terminal. It reads the
+internal token from `.env` and talks only to the local core API:
+
+```bash
+set -a
+. ./.env
+set +a
+export BOT_API_URL=http://127.0.0.1:8001
+export BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/baileys_auth"
+cd whatsapp/bot && node dist/index.js
+```
+
+Scan the QR code it prints with **WhatsApp > Linked devices > Link a device**.
+Alternatively set `BOT_PAIRING_NUMBER` to your number with country code and no
+`+` before starting; the bot will print a pairing code instead. Credentials are
+stored in the ignored `whatsapp/bot/baileys_auth/` directory.
+
+Confirm the link with:
+
+```bash
+curl http://127.0.0.1:9100/healthz
+```
+
+Once linked, send the invite code, `I AGREE`, then a PIN from that WhatsApp
+number. Send `upload` and your PIN again to receive the private upload link.
+
 ## Local testing dashboard
 
 `dashboard/app.py` is a Streamlit UI for testing the same `src` logic without
