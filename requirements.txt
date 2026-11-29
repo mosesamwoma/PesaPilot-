@@ -5,6 +5,8 @@ python-dotenv==1.2.4
 psycopg2-binary==2.9.13
 cryptography==50.0.2
 groq==1.7.0
+streamlit==1.67.0
+plotly==7.1.0
 matplotlib==3.11.2
 seaborn==0.13.2
 fastapi==0.165.0

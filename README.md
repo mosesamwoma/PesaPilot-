@@ -35,7 +35,8 @@ app/ingest.py          XML and web-batch parsing
 app/worker.py          staged batch imports, outbox fan-out, scheduled work
 src/                   database layer, parser, analyzer, charts, forecasting,
                        anomaly/budget logic, Groq client, security helpers
-web/                   dashboard and SMS-scanner front end
+web/                   browser dashboard and SMS-scanner front end
+dashboard/             local Streamlit testing UI; imports src directly
 whatsapp/bot/          Baileys bot; talks only to the core API
 schema/0001_init.sql   the single consolidated schema
 scripts/migrate.py     schema apply/upgrade/status
@@ -74,6 +75,20 @@ docker compose run --rm migrate python scripts/migrate.py
 There is no down migration. Take a snapshot before schema changes and restore
 from that snapshot only on a stopped/empty target database.
 
+## Local testing dashboard
+
+`dashboard/app.py` is a Streamlit UI for testing the same `src` logic without
+the WhatsApp bot. Run it on your own computer, never inside Docker or on a
+public server. Point `.env` at the same PostgreSQL database (use an SSH tunnel
+for a remote database), set `DASHBOARD_PASSWORD`, then run:
+
+```bash
+.venv/bin/streamlit run dashboard/app.py
+```
+
+It has Dashboard, Smart Insights, Chart Studio, Forecast, Budgets, Ask AI,
+Transactions and Anomalies pages.
+
 ## Using it
 
 New users join with `PP_JOIN_CODE` and set a 4-12 digit PIN. Sensitive commands
@@ -108,12 +123,9 @@ they cannot be rotated in place.
 ## Development checks
 
 ```bash
-.venv/bin/python -m compileall -q app src scripts tests
+.venv/bin/python -m compileall -q app dashboard src scripts
 bash -n scripts/gen-secrets.sh
 cd web && npm ci --ignore-scripts && npm run typecheck && npm run build
 cd ../whatsapp/bot && npm ci --ignore-scripts && npm run typecheck && npm run build
 docker compose config --quiet
 ```
-
-Integration tests use throwaway databases only; never point them at a live
-database.
