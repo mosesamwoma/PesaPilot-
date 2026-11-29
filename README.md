@@ -180,6 +180,9 @@ export BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/baileys_auth"
 cd whatsapp/bot && node dist/index.js
 ```
 
+If your prompt is already inside `whatsapp/bot`, source `../.env` instead and
+skip the final `cd whatsapp/bot`.
+
 Scan the QR code it prints with **WhatsApp > Linked devices > Link a device**.
 Alternatively set `BOT_PAIRING_NUMBER` to your number with country code and no
 `+` before starting; the bot will print a pairing code instead. Credentials are
