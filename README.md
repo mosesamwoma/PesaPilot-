@@ -22,6 +22,9 @@ New in the multi-user edition:
 - Opt-in scheduled summaries (`daily on`, `weekly on`, `monthly on`), sent with random delays so the bot never sends bursts.
 - Per-user daily limit on AI-powered answers, and global limits on sign-ups and imports.
 
+![Dashboard](assets/1.png)
+![Heatmap and amount distribution](assets/2.png)
+
 ## How it works
 
 ```
@@ -220,13 +223,10 @@ Also back up `.env` (especially the three keys) and `./sessions` (the WhatsApp l
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-npm ci --ignore-scripts
-npm run typecheck && npm run build
-npm --prefix web ci --ignore-scripts
-npm --prefix web run typecheck && npm --prefix web run build
+pip install --require-hashes -r requirements.txt
+npm ci --ignore-scripts && npm run typecheck && npm run build:all
 ```
-The root and `web/` directories are separate npm packages: the root builds the WhatsApp bot, while `web/` builds the browser upload page. The root `requirements.txt` pins direct Python dependencies but is not a hash-locked requirements file; the server's hash-locked dependencies are in `server/requirements.txt`.
+Run the pieces with `npm run api`, `npm run upload`, `npm run worker`, `npm run dashboard` and `npm run dev` (the bot). To refresh dependencies, edit `requirements.in` and run `pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements.txt requirements.in`.
 
 ## Troubleshooting
 
