@@ -87,6 +87,8 @@ def _anomaly_fallback_text(anomalies: List[Dict], limit: int = 5) -> str:
 class MpesaAnalyzer:
     def __init__(self):
         self.db = PostgresDB()
+        if self.db.get_user() is None:
+            self.db.ensure_local_user()
         self.groq = GroqClient()
         self._cache: Dict = {}
 
@@ -313,7 +315,7 @@ class MpesaAnalyzer:
             if flagged:
                 self.db.save_anomalies(flagged)
 
-            current_models = {str(a['transaction_id']): a.get('model') for a in flagged}
+            current_models = {str(a['tx_uuid']): a.get('model') for a in flagged}
             saved = [
                 a for a in self.db.get_saved_anomalies(days=days, limit=None)
                 if current_models.get(str(a.get('tx_uuid'))) == a.get('model')

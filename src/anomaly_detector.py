@@ -21,6 +21,15 @@ FALLBACK_MODEL_NAME = "mad_fallback_v1"
 DEBIT_TYPES = set(SPENDING_TYPES)
 
 
+def _transaction_reference(row: pd.Series):
+    reference = row.get("transaction_id")
+    if reference is None or pd.isna(reference):
+        return row["id"]
+    if isinstance(reference, str) and not reference.strip():
+        return row["id"]
+    return reference
+
+
 def _feature_matrix(df: pd.DataFrame) -> np.ndarray:
     amount = df["amount"].astype(float)
     median = amount.median() or 1.0
@@ -139,7 +148,7 @@ def detect_anomalies(transactions: List[Dict]) -> List[Dict]:
                     )
                     flagged.append({
                         "tx_uuid": row["id"],
-                        "transaction_id": row.get("transaction_id") or row["id"],
+                        "transaction_id": _transaction_reference(row),
                         "amount": amt,
                         "recipient": row.get("recipient", "Unknown"),
                         "merchant_category": category,
@@ -168,7 +177,7 @@ def detect_anomalies(transactions: List[Dict]) -> List[Dict]:
                 )
                 flagged.append({
                     "tx_uuid": row["id"],
-                    "transaction_id": row.get("transaction_id") or row["id"],
+                    "transaction_id": _transaction_reference(row),
                     "amount": amt,
                     "recipient": row.get("recipient", "Unknown"),
                     "merchant_category": category,

@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import uuid
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
@@ -182,12 +183,13 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
 
     user: Optional[str] = None
     password: Optional[str] = None
-    if role_override == 'pp_api' and api_pw:
-        user, password = 'pp_api', api_pw
-    elif role_override == 'pp_worker' and worker_pw:
-        user, password = 'pp_worker', worker_pw
-    elif role_override and pg_pw:
-        user, password = role_override, pg_pw
+    if role_override:
+        if role_override == 'pp_api' and api_pw:
+            user, password = 'pp_api', api_pw
+        elif role_override == 'pp_worker' and worker_pw:
+            user, password = 'pp_worker', worker_pw
+        elif pg_user == role_override and pg_pw:
+            user, password = pg_user, pg_pw
     elif worker_pw:
         user, password = 'pp_worker', worker_pw
     elif api_pw:
@@ -275,7 +277,13 @@ class PostgresDB:
     def __init__(self, user_id: Optional[str] = None):
         if not _HAS_PSYCOPG2 and not _HAS_PSYCOPG3:
             raise ImportError("Neither psycopg2 nor psycopg is installed")
-        self.user_id: Optional[str] = str(uuid.UUID(str(user_id))) if user_id else None
+        self._default_user_id = str(uuid.UUID(str(user_id))) if user_id else None
+        self._user_id_override: ContextVar[Optional[str]] = ContextVar(
+            f'postgres_user_id_{id(self)}', default=None,
+        )
+        self._user_id_is_set: ContextVar[bool] = ContextVar(
+            f'postgres_user_id_is_set_{id(self)}', default=False,
+        )
         conn_kwargs = _pg_connection_kwargs()
         self._db_user = conn_kwargs['user']
         try:
@@ -293,9 +301,28 @@ class PostgresDB:
                     open=True,
                     timeout=10,
                 )
+                try:
+                    self._pool.wait(timeout=10)
+                except Exception:
+                    try:
+                        self._pool.close()
+                    except Exception as close_error:
+                        logger.error(f"Error closing unready Postgres pool: {close_error}")
+                    raise
         except Exception as e:
             raise ValueError(f"Could not connect to Postgres: {e}") from e
         logger.info("Postgres connection pool initialized (%s, role=%s)", self._backend, self._db_user)
+
+    @property
+    def user_id(self) -> Optional[str]:
+        if self._user_id_is_set.get():
+            return self._user_id_override.get()
+        return self._default_user_id
+
+    @user_id.setter
+    def user_id(self, user_id: Optional[str]) -> None:
+        self._user_id_override.set(user_id)
+        self._user_id_is_set.set(True)
 
     def set_user(self, user_id: Optional[str]) -> None:
         self.user_id = str(uuid.UUID(str(user_id))) if user_id else None
@@ -418,7 +445,11 @@ class PostgresDB:
         for u in users:
             uid = u['id']
             try:
-                cnt = self._fetch_one("SELECT count(*) AS n FROM transactions", user_id=uid)
+                cnt = self._fetch_one(
+                    "SELECT count(*) AS n FROM transactions WHERE user_id = %s::uuid",
+                    (uid,),
+                    user_id=uid,
+                )
                 u['transactions'] = int(cnt['n']) if cnt else 0
             except Exception:
                 u['transactions'] = 0
@@ -435,7 +466,9 @@ class PostgresDB:
                 if row:
                     uid = row['id'] if isinstance(row, dict) else row[0]
                     conn.commit()
-                    return str(uid)
+                    self._default_user_id = str(uid)
+                    self.user_id = self._default_user_id
+                    return self._default_user_id
                 cur.execute(
                     "INSERT INTO users (wa_jid_enc, status, consent_version, consent_at) "
                     "VALUES (%s, 'active', 'local-dev', now()) RETURNING id",
@@ -444,7 +477,9 @@ class PostgresDB:
                 row = cur.fetchone()
                 uid = row['id'] if isinstance(row, dict) else row[0]
             conn.commit()
-            return str(uid)
+            self._default_user_id = str(uid)
+            self.user_id = self._default_user_id
+            return self._default_user_id
         except Exception:
             conn.rollback()
             raise
@@ -560,18 +595,16 @@ class PostgresDB:
                 [r[9] for r in batch],
             )
             try:
-                self._execute(sql, params, user_id=user_id)
-                inserted += len(batch)
+                inserted += self._execute(sql, params, user_id=user_id)
             except Exception as e:
                 logger.error(f"Batch insert failed, retrying rows individually: {e}")
                 for r in batch:
                     try:
-                        self._execute(
+                        inserted += self._execute(
                             sql,
                             ([r[0]], [r[1]], [r[2]], [r[3]], [r[4]], [r[5]], [r[6]], [r[7]], [r[8]], [r[9]]),
                             user_id=user_id,
                         )
-                        inserted += 1
                     except Exception as row_err:
                         logger.error(f"Skipping bad row {r[1]!r}: {row_err}")
         return inserted
@@ -580,9 +613,10 @@ class PostgresDB:
         if not self.user_id:
             return False
         try:
+            normalized_id = str(transaction_id or '').strip().upper()
             row = self._fetch_one(
                 "SELECT 1 AS found FROM transactions WHERE user_id = %s::uuid AND transaction_id = %s",
-                (self.user_id, transaction_id),
+                (self.user_id, normalized_id),
             )
             return row is not None
         except Exception as e:
@@ -979,8 +1013,9 @@ class PostgresDB:
         uid = self._active_user_id()
         if not uid:
             return []
-        week_start, week_end = _period_bounds_nairobi('weekly')
-        month_start, month_end = _period_bounds_nairobi('monthly')
+        now = now_nairobi()
+        week_start, week_end = _period_bounds_nairobi('weekly', now)
+        month_start, month_end = _period_bounds_nairobi('monthly', now)
         sql = """
             SELECT
                 b.id AS budget_id,
@@ -1076,7 +1111,8 @@ class LocalFileDB:
         self._alerts: Dict[tuple[str, str, str], Dict] = {}
 
     def set_user(self, _user_id: Optional[str]) -> None:
-        return None
+        if _user_id not in (None, 'local-file'):
+            raise ValueError("LocalFileDB supports only the local-file account")
 
     def get_user(self) -> Optional[str]:
         return 'local-file'
@@ -1095,13 +1131,23 @@ class LocalFileDB:
         if df.empty:
             return 0
         existing = self._df.to_dict(orient='records') if not self._df.empty else []
-        incoming = df.to_dict(orient='records')
+        incoming_frame = build_frame(df.to_dict(orient='records'))
+        incoming = incoming_frame.to_dict(orient='records')
+        accepted = incoming_frame
+        if 'transaction_id' in incoming_frame.columns:
+            accepted = incoming_frame.drop_duplicates(
+                subset=['transaction_id'],
+                keep='last' if overwrite else 'first',
+            )
+            if not overwrite:
+                existing_ids = set(self._df['transaction_id'].dropna())
+                accepted = accepted[~accepted['transaction_id'].isin(existing_ids)]
+        accepted_count = len(accepted)
         combined = build_frame(existing + incoming)
         if 'transaction_id' in combined.columns:
             combined = combined.drop_duplicates(subset=['transaction_id'], keep='last' if overwrite else 'first')
-        before = len(self._df)
         self._df = combined.reset_index(drop=True)
-        return max(len(self._df) - before, len(incoming))
+        return accepted_count
 
     def transaction_exists(self, transaction_id: str) -> bool:
         if self._df.empty:
@@ -1117,9 +1163,17 @@ class LocalFileDB:
         if df.empty:
             return df
         if date_from:
-            df = df[df['timestamp'] >= pd.Timestamp(date_from[:10])]
+            try:
+                start = datetime.strptime(date_from[:10], '%Y-%m-%d')
+                df = df[df['timestamp'] >= pd.Timestamp(start)]
+            except ValueError:
+                logger.warning(f"Ignoring invalid date_from: {date_from!r}")
         if date_to:
-            df = df[df['timestamp'] < pd.Timestamp(date_to[:10]) + pd.Timedelta(days=1)]
+            try:
+                end = datetime.strptime(date_to[:10], '%Y-%m-%d') + timedelta(days=1)
+                df = df[df['timestamp'] < pd.Timestamp(end)]
+            except ValueError:
+                logger.warning(f"Ignoring invalid date_to: {date_to!r}")
         if date_from is None and date_to is None and days is not None:
             since = pd.Timestamp(since_nairobi(days))
             df = df[df['timestamp'] >= since]
@@ -1196,7 +1250,10 @@ class LocalFileDB:
             report['biggest_expense'] = {'amount': float(biggest['amount']), 'recipient': str(biggest['recipient']), 'timestamp': biggest['timestamp'].isoformat()}
             per_day = debits.groupby('date')['amount'].sum()
             top_day = per_day.idxmax()
-            report['busiest_day'] = {'date': top_day.date().isoformat(), 'total_spent': float(per_day.loc[top_day])}
+            report['busiest_day'] = {
+                'date': pd.Timestamp(top_day).date().isoformat(),
+                'total_spent': float(per_day.loc[top_day]),
+            }
         return report
 
     def get_spending_by_category(self, days: Optional[int] = 30) -> List[Dict]:
