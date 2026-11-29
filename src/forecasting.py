@@ -62,8 +62,8 @@ def build_daily_series(transactions: Union[List[Dict], pd.DataFrame]) -> pd.Data
     return out
 
 
-def _fingerprint(daily: pd.Series) -> str:
-    raw = f"{len(daily)}|{daily.index.min()}|{daily.index.max()}|{round(float(daily.sum()), 2)}"
+def _fingerprint(daily: pd.Series, namespace: str = '') -> str:
+    raw = f"{namespace}||{len(daily)}|{daily.index.min()}|{daily.index.max()}|{round(float(daily.sum()), 2)}"
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -212,7 +212,8 @@ def _insufficient(history_days: int, message: str) -> Dict:
             "message": message}
 
 
-def generate_forecast(transactions: Union[List[Dict], pd.DataFrame], horizon_days: int = 7) -> Dict:
+def generate_forecast(transactions: Union[List[Dict], pd.DataFrame], horizon_days: int = 7,
+                      namespace: str = '') -> Dict:
     horizon_days = max(1, min(int(horizon_days), MAX_HORIZON_DAYS))
     table = build_daily_series(transactions)
     if table.empty or len(table) < MIN_HISTORY_DAYS:
@@ -223,7 +224,7 @@ def generate_forecast(transactions: Union[List[Dict], pd.DataFrame], horizon_day
 
     daily = pd.Series(table['amount'].astype(float).values, index=pd.to_datetime(table['date']))
     daily = daily.tail(TRAIN_HISTORY_DAYS)
-    fingerprint = _fingerprint(daily)
+    fingerprint = _fingerprint(daily, namespace)
 
     with _lock:
         entry = _cache.get(fingerprint)

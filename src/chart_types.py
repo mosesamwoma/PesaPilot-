@@ -366,7 +366,7 @@ def render_waterfall(ctx: Ctx) -> Dict:
     net = income + sum(v for _, v in steps[1:])
     ctx.resize(len(steps) + 1, 'v')
     running = 0.0
-    for i, (_, value) in enumerate(steps):
+    for i, (name, value) in enumerate(steps):
         bottom = running if value >= 0 else running + value
         color = ctx.theme['good'] if value >= 0 else ctx.theme['bad']
         ctx.ax.bar(i, abs(value), bottom=bottom, color=color, edgecolor=ctx.theme['bg'], width=0.7)
@@ -614,7 +614,9 @@ def render_stacked_area(ctx: Ctx) -> Dict:
     _legend_outside(ctx.ax, ctx.theme)
     ctx.fig.autofmt_xdate(rotation=45) if ctx.standalone else None
     ctx.style()
-    return _out(f"{clean_text(pivot.sum().idxmax())} is the largest layer ({pivot.sum().max() / pivot.values.sum() * 100:.0f}% of all spending).")
+    grand_total = float(pivot.values.sum())
+    share = pivot.sum().max() / grand_total * 100 if grand_total > 0 else 0.0
+    return _out(f"{clean_text(pivot.sum().idxmax())} is the largest layer ({share:.0f}% of all spending).")
 
 
 def _positive(ctx: Ctx, minimum: int = 2) -> pd.Series:

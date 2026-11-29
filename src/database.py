@@ -1310,6 +1310,52 @@ Columns:
                 row['reasons'] = []
         return rows
 
+    def drop_obsolete_anomaly_models(self, models: List[str]) -> int:
+        uid = self.user_id
+        if not uid or not models:
+            return 0
+        names = [str(m)[:40] for m in models if str(m).strip()]
+        if not names:
+            return 0
+        try:
+            return self._execute(
+                "DELETE FROM anomalies WHERE user_id = %s::uuid AND model = ANY(%s::text[])",
+                (uid, names),
+            )
+        except Exception as exc:
+            logger.error(f"drop_obsolete_anomaly_models failed: {exc}")
+            return 0
+
+    def prune_anomalies(self, model: str, since: Optional[datetime],
+                        keep_ids: List[str]) -> int:
+        uid = self.user_id
+        if not uid:
+            return 0
+        keep: List[str] = []
+        for value in keep_ids or []:
+            try:
+                keep.append(str(uuid.UUID(str(value))))
+            except (ValueError, TypeError, AttributeError):
+                continue
+        sql = (
+            "DELETE FROM anomalies WHERE user_id = %s::uuid AND model = %s "
+            "AND NOT (tx_id = ANY(%s::uuid[]))"
+        )
+        params: list[Any] = [uid, str(model)[:40], keep]
+        if since is not None:
+            if isinstance(since, int):
+                since = since_nairobi(since)
+            sql += (
+                " AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = anomalies.tx_id "
+                "AND t.user_id = %s::uuid AND t.occurred_at >= %s)"
+            )
+            params.extend((uid, _aware_nairobi(since)))
+        try:
+            return self._execute(sql, tuple(params))
+        except Exception as exc:
+            logger.error(f"prune_anomalies failed: {exc}")
+            return 0
+
 
     # ------------------------------------------------------------------
     # Multi-user onboarding, staged XML imports and outbox helpers

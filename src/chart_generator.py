@@ -539,7 +539,10 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
         spec['title'] = spec['title'] or _default_title(spec)
         if renderer.needs == 'forecast':
             from src import forecasting
-            extra['forecast'] = forecasting.generate_forecast(df, spec.get('horizon') or 7)
+            uid = getattr(analyzer.db, 'get_user', lambda: None)() or 'anon'
+            extra['forecast'] = forecasting.generate_forecast(
+                df, spec.get('horizon') or 7, namespace=uid
+            )
         elif renderer.needs == 'health':
             extra['health'] = insights.financial_health(df)
         elif renderer.needs == 'recurring':

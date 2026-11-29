@@ -71,7 +71,7 @@ def build_frame(rows: Iterable[Dict]) -> pd.DataFrame:
     df['is_income'] = df['type'] == 'credit'
     df['date'] = df['timestamp'].dt.normalize()
     df['weekday'] = df['timestamp'].dt.day_name()
-    df['dow'] = df['timestamp'].dt.day_of_week
+    df['dow'] = df['timestamp'].dt.dayofweek
     df['hour'] = df['timestamp'].dt.hour
     df['month'] = df['timestamp'].dt.to_period('M').dt.to_timestamp()
     df['recipient_key'] = df['recipient'].map(recipient_key)

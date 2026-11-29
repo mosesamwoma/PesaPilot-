@@ -122,21 +122,23 @@ CATEGORY_SYNONYMS: Dict[str, List[str]] = {
 
 HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
 
-**CHARTS** (Describe what you want, in your own words):
+**CHARTS** (describe what you want, in your own words; I pick the best chart if you don't name one):
   • "Pie chart of my spending by category last month"
-  • "Donut chart of my spending by category"
-  • "Bar chart of my top 5 recipients in August"
-  • "Show my transport spending as a line chart this year"
-  • "How much has M-Pesa charged me in fees this month?"
-  • "Heatmap of my spending by day of the week"
-  • "Stacked bar of my spending by category and day"
-  • "Distribution of my transaction amounts last 90 days"
-  • "Spread of my food spending" or "Violin plot of my spending by category"
-  • Any chart type (bar/pie/donut/line/area/scatter/histogram/heatmap/
-    box/violin/stacked bar) + any date range (a specific month, "last
-    week", "Q1", exact dates, "all time")
+  • "Treemap / waffle / donut / radar / pareto of my spending"
+  • "Line chart of daily spending" · "7-day moving average" · "Cumulative money in vs out"
+  • "Money in vs money out by month" · "Where did my income go" (waterfall)
+  • "Calendar heatmap of my spending" · "Heatmap by hour and weekday"
+  • "Violin / box / strip / swarm / ridge / ECDF / KDE / histogram of my payment sizes"
+  • "Scatter / bubble / regression / hexbin / joint / pair plot", "Correlation between categories"
+  • "Overview" (one image with six charts) · "Forecast my spending next 14 days"
+  • Any period: "last month", "in August", "Q1", "last 90 days", "2025", exact dates, "all time"
 
-**QUESTIONS** (Ask naturally):
+**SMART INSIGHTS**:
+  • "Financial health score" → score out of 100 with tips and a scorecard chart
+  • "Recurring payments" / "my habits" → subscriptions and daily habits detected from your history
+  • "How long will my money last?" → cash runway from your recent spending
+
+**QUESTIONS** (ask naturally):
   • "What did I spend on food?"
   • "Top 5 expenses?"
   • "How much to Safaricom?"
@@ -153,14 +155,12 @@ HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
   • "90 days" / "All time" → Extended periods
 {manual_sms}
 **FORECASTING**:
-  • "Forecast" / "Forecast 7 days" → Next 7-day spending prediction
-  • "Forecast 30 days" → Next 30-day spending prediction
-  • "Spending prediction" → Same as "forecast"
-  • Returns predicted amount, trend, risk level + AI summary
+  • "Forecast" / "Forecast 7 days" / "Forecast 30 days"
+  • Backtested on your own history, with a likely range and honest confidence
 
 **ANOMALY DETECTION**:
-  • "Anomalies" / "Unusual spending" → ML-flagged unusual transactions
-  • Learns YOUR normal pattern per category, not a generic threshold
+  • "Anomalies" / "Unusual spending" → flagged transactions with the reason for each
+  • Learns YOUR normal pattern per recipient and category, and spots possible duplicate payments
 {anomaly_page}
 **BUDGET GOALS**:
   • "Set budget food 5000" → Monthly food budget of KES 5,000
@@ -282,8 +282,13 @@ def parse_days_from_question(question_lower: str, default: Optional[int] = 30) -
 
 
 def parse_forecast_horizon(question_lower: str, default: int = 7) -> int:
+    match = re.search(r'\b(\d{1,2})\s*-?\s*days?\b', question_lower)
+    if match:
+        return max(1, min(60, int(match.group(1))))
     if 'month' in question_lower or re.search(r'\b30\b', question_lower):
         return 30
+    if 'fortnight' in question_lower or 'two weeks' in question_lower:
+        return 14
     if 'week' in question_lower or re.search(r'\b7\b', question_lower):
         return 7
     return default
@@ -375,15 +380,28 @@ def budget_status_text(rows: List[Dict], dashboard: bool = False) -> str:
 def forecast_header(forecast_data: Dict, horizon: int) -> str:
     trend = forecast_data.get('trend', 'Stable')
     risk = forecast_data.get('risk_level', 'Low')
+    confidence = forecast_data.get('confidence')
     trend_icon = {'Increasing': '📈', 'Decreasing': '📉', 'Stable': '➡️'}.get(trend, '')
     risk_icon = {'Low': '🟢', 'Moderate': '🟡', 'High': '🔴'}.get(risk, '')
-    return (
-        f"**{horizon}-Day Spending Forecast**\n\n"
-        f"Predicted Spend: KES {forecast_data.get('total_predicted', 0):,.0f}\n"
-        f"Avg per Day: KES {forecast_data.get('avg_predicted_daily', 0):,.0f}\n"
-        f"{trend_icon} Trend: {trend}\n"
-        f"{risk_icon} Risk Level: {risk}\n"
-    )
+    lines = [
+        f"**{horizon}-Day Spending Forecast**",
+        "",
+        f"Predicted Spend: KES {forecast_data.get('total_predicted', 0):,.0f}",
+    ]
+    low, high = forecast_data.get('total_lower'), forecast_data.get('total_upper')
+    if low is not None and high is not None:
+        lines.append(f"Likely Range: KES {low:,.0f} to {high:,.0f}")
+    lines += [
+        f"Avg per Day: KES {forecast_data.get('avg_predicted_daily', 0):,.0f} "
+        f"(recent pace KES {forecast_data.get('recent_avg_daily', 0):,.0f})",
+        f"{trend_icon} Trend: {trend} vs your recent pace",
+        f"{risk_icon} Risk Level: {risk}",
+    ]
+    if confidence:
+        backtest = (forecast_data.get('backtest') or {}).get('error_pct_7d')
+        note = f" (typical 7-day error {backtest:.0f}% in backtests)" if backtest is not None else ''
+        lines.append(f"Confidence: {confidence}{note}")
+    return "\n".join(lines) + "\n"
 
 
 def period_report_kind(question_lower: str) -> Optional[str]:
