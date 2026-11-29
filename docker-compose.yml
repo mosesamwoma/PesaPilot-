@@ -12,57 +12,33 @@ x-hardened: &hardened
     options: {max-size: "10m", max-file: "3"}
 
 x-server-db: &server-db
-  PP_DB_HOST: db
-  PP_DB_PORT: "5432"
+  PP_DB_HOST: ${PP_DB_HOST:-host.docker.internal}
+  PP_DB_PORT: ${PP_DB_PORT:-5432}
   PP_DB_NAME: ${PP_DB_NAME:-pesapilot-_db}
-  PP_DB_SSLMODE: disable
+  PP_DB_SSLMODE: ${PP_DB_SSLMODE:-disable}
   PP_CONTEXT_KEY: ${PP_CONTEXT_KEY:?run scripts/gen-secrets.sh}
 
 services:
-  db:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?run scripts/gen-secrets.sh}
-      POSTGRES_DB: ${PP_DB_NAME:-pesapilot-_db}
-      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-    command: ["postgres", "-c", "password_encryption=scram-sha-256", "-c", "log_connections=on", "-c", "log_disconnections=on"]
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    networks: [db_net]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "3"}
-
   migrate:
     <<: *hardened
     restart: "no"
     build: {context: ., dockerfile: Dockerfile}
-    command: ["python", "scripts/migrate.py"]
+    command: ["migrate"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       <<: *server-db
-      PP_DB_SUPERUSER: postgres
+      PP_DB_SUPERUSER: ${PP_DB_SUPERUSER:-postgres}
       PP_DB_SUPERUSER_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?}
       PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
       PP_JOIN_CODE: ${PP_JOIN_CODE:?run scripts/gen-secrets.sh}
       PP_JOIN_CODE_TTL_DAYS: ${PP_JOIN_CODE_TTL_DAYS:-30}
-    depends_on:
-      db: {condition: service_healthy}
-    networks: [db_net]
+    networks: [app_net]
 
   api:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
-    command: ["uvicorn", "app.api.public:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
-              "--no-server-header", "--no-access-log", "--proxy-headers"]
+    command: ["api"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_api
@@ -84,8 +60,7 @@ services:
   core:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
-    command: ["uvicorn", "app.api.internal:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
-              "--no-server-header", "--no-access-log"]
+    command: ["core"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_worker
@@ -113,7 +88,7 @@ services:
   worker:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
-    command: ["python", "-m", "app.worker"]
+    command: ["worker"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_worker

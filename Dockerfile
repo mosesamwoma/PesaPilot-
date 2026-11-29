@@ -21,5 +21,8 @@ COPY src ./src
 COPY scripts ./scripts
 COPY schema ./schema
 COPY --from=web /web/dist ./web_dist
+COPY entrypoint_baileys.sh ./entrypoint_baileys.sh
 USER 10001:10001
 EXPOSE 8000
+ENTRYPOINT ["/app/entrypoint_baileys.sh"]
+CMD ["migrate"]

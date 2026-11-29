@@ -1,4 +1,4 @@
-"""Key helpers shared by the core API and the migration/backfill scripts."""
+"""Key helpers shared by the core API and the migration script."""
 
 from __future__ import annotations
 

@@ -21,6 +21,8 @@ WhatsApp ── Baileys bot ──> core (pp_worker) ─────────
 | `caddy` | none | TLS certificates | internet |
 | `db` | none | data | internal network only |
 
+Python services start through `entrypoint_baileys.sh`, which validates the
+role-specific environment, waits for PostgreSQL, then `exec`s the service.
 The `migrate` service runs before `api`, `core` and `worker`. It creates roles,
 applies `schema/0001_init.sql`, writes the checksum ledger and verifies the
 signed context key.
@@ -38,9 +40,9 @@ src/                   database layer, parser, analyzer, charts, forecasting,
 web/                   browser dashboard and SMS-scanner front end
 dashboard/             local Streamlit testing UI; imports src directly
 whatsapp/bot/          Baileys bot; talks only to the core API
+entrypoint_baileys.sh  validates env, waits for DB, starts Python services
 schema/0001_init.sql   the single consolidated schema
 scripts/migrate.py     schema apply/upgrade/status
-scripts/backfill.py    one-time legacy owner data backfill
 scripts/gen-secrets.sh generate .env secrets
 ```
 
@@ -68,8 +70,8 @@ Pair the WhatsApp number when the QR code appears, or set
 Check or re-run migrations with:
 
 ```bash
-docker compose run --rm migrate python scripts/migrate.py --status
-docker compose run --rm migrate python scripts/migrate.py
+docker compose run --rm migrate migrate --status
+docker compose run --rm migrate migrate
 ```
 
 There is no down migration. Take a snapshot before schema changes and restore

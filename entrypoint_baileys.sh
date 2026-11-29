@@ -1,267 +1,146 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Container entrypoint for the Python services.
+#
+# Usage from Docker Compose:
+#   command: ["migrate"]                 # python scripts/migrate.py
+#   command: ["api"]                     # public API
+#   command: ["core"]                    # WhatsApp-facing core API
+#   command: ["worker"]                  # batch importer / outbox pump
+#
+# Extra arguments are passed through, e.g.:
+#   docker compose run --rm migrate migrate --status
 
-set -e
+set -euo pipefail
 umask 077
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+APP_DIR="${APP_DIR:-/app}"
 
-echo -e "${BLUE}════════════════════════════════════════════════════════${NC}"
-echo -e "${BLUE}PesaPilot Startup Sequence (Baileys)${NC}"
-echo -e "${BLUE}════════════════════════════════════════════════════════${NC}\n"
+log() { printf '[entrypoint] %s\n' "$*"; }
+die() { printf '[entrypoint] ERROR: %s\n' "$*" >&2; exit 1; }
 
-echo -e "${YELLOW}Step 1: Detecting environment...${NC}"
-
-INTERNAL_IP=$(hostname -i 2>/dev/null | awk '{print $1}')
-if [ -z "$INTERNAL_IP" ]; then
-    INTERNAL_IP="127.0.0.1"
-fi
-echo -e "${BLUE}   Internal IP: $INTERNAL_IP${NC}"
-echo -e "${BLUE}   Hostname: $(hostname 2>/dev/null || echo unknown)${NC}\n"
-
-echo -e "${YELLOW}Step 2: Validating environment variables...${NC}"
-
-REQUIRED_VARS=(
-    "POSTGRES_USER"
-    "POSTGRES_PASSWORD"
-    "POSTGRES_DB"
-    "GROQ_API_KEY"
-    "WHATSAPP_MAIN_NUMBER"
-    "WHATSAPP_PIN"
-    "API_TOKEN"
-)
-
-MISSING_VARS=()
-for var in "${REQUIRED_VARS[@]}"; do
-    if [ -z "${!var}" ]; then
-        MISSING_VARS+=("$var")
-    fi
-done
-
-if [ ${#MISSING_VARS[@]} -gt 0 ]; then
-    echo -e "${RED}Missing required environment variables:${NC}"
-    for var in "${MISSING_VARS[@]}"; do
-        echo -e "${RED}   - $var${NC}"
+require_env() {
+    local name
+    for name in "$@"; do
+        [ -n "${!name:-}" ] || die "$name is required"
     done
-    echo -e "${RED}Set these in your .env file (or however you inject env vars) and try again.${NC}"
-    echo -e "${RED}POSTGRES_USER/POSTGRES_PASSWORD/POSTGRES_DB must point at a PostgreSQL server you already set up${NC}"
-    echo -e "${RED}(see scripts/setup_db.sh) — this container does not run its own database.${NC}"
-    exit 1
-fi
-
-_is_placeholder() {
-    local v
-    v="$(echo "$1" | tr '[:upper:]' '[:lower:]')"
-    case "$v" in
-        change-me*|*your-*-here*|*your_*_here*|pesapilot|password|secret|test-key|xxx*|"<"*) return 0 ;;
-    esac
-    return 1
 }
 
-WEAK_VARS=()
-for var in POSTGRES_PASSWORD GROQ_API_KEY WHATSAPP_PIN API_TOKEN; do
-    if _is_placeholder "${!var}"; then
-        WEAK_VARS+=("$var")
-    fi
-done
-if [ ${#WEAK_VARS[@]} -gt 0 ]; then
-    echo -e "${RED}These variables still hold placeholder values: ${WEAK_VARS[*]}${NC}"
-    echo -e "${RED}Run scripts/generate_secrets.sh, or set real values in .env.${NC}"
-    exit 1
-fi
+validate_context_key() {
+    python - <<'PY'
+import base64
+import binascii
+import os
 
-if [ "${#API_TOKEN}" -lt 24 ]; then
-    echo -e "${RED}API_TOKEN must be at least 24 characters (use scripts/generate_secrets.sh).${NC}"
-    exit 1
-fi
-
-echo -e "${GREEN}All required variables configured${NC}\n"
-
-echo -e "${YELLOW}Step 2b: Checking database connectivity...${NC}"
-
-_detect_postgres_host() {
-    if [ -f /.dockerenv ]; then
-        if python -c "import socket; socket.gethostbyname('host.docker.internal')" >/dev/null 2>&1; then
-            echo "host.docker.internal"
-        else
-            echo "172.17.0.1"
-        fi
-        return
-    fi
-    echo "127.0.0.1"
-}
-
-RAW_POSTGRES_HOST="${POSTGRES_HOST:-auto}"
-RAW_POSTGRES_HOST_LOWER=$(echo "$RAW_POSTGRES_HOST" | tr '[:upper:]' '[:lower:]')
-if [ -z "$RAW_POSTGRES_HOST" ] || [ "$RAW_POSTGRES_HOST_LOWER" = "auto" ]; then
-    POSTGRES_HOST="$(_detect_postgres_host)"
-    echo -e "${BLUE}   POSTGRES_HOST=auto -> detected '$POSTGRES_HOST'${NC}"
-else
-    POSTGRES_HOST="$RAW_POSTGRES_HOST"
-fi
-export POSTGRES_HOST
-POSTGRES_PORT="${POSTGRES_PORT:-5432}"
-
-export POSTGRES_PORT
-if python -c "
-import os, sys, psycopg2
+raw = os.environ.get("PP_CONTEXT_KEY", "").strip()
+if not raw:
+    raise SystemExit(1)
 try:
-    conn = psycopg2.connect(
-        user=os.environ['POSTGRES_USER'],
-        password=os.environ['POSTGRES_PASSWORD'],
-        dbname=os.environ['POSTGRES_DB'],
-        host=os.environ['POSTGRES_HOST'],
-        port=os.environ['POSTGRES_PORT'],
-        connect_timeout=5,
-    )
-    conn.close()
-except Exception as e:
-    print(str(e), file=sys.stderr)
-    sys.exit(1)
-" 2>/tmp/db_check_error; then
-    echo -e "${GREEN}Database is reachable${NC}\n"
-else
-    echo -e "${RED}Could not connect to Postgres at ${POSTGRES_HOST}:${POSTGRES_PORT}${NC}"
-    echo -e "${RED}   $(cat /tmp/db_check_error)${NC}"
-    echo -e "${RED}   Make sure PostgreSQL is running and reachable from this container${NC}"
-    echo -e "${RED}   (see scripts/setup_db.sh for a standalone setup, run outside Docker).${NC}"
-    exit 1
-fi
-
-echo -e "${YELLOW}Step 3: Configuring API URL...${NC}"
-
-if [ -n "$API_URL" ]; then
-    export API_URL="$API_URL"
-    echo -e "${BLUE}   Using API_URL: $API_URL${NC}"
-else
-    export API_URL="http://127.0.0.1:${WHATSAPP_API_PORT:-8000}"
-    echo -e "${BLUE}   Default API_URL: $API_URL${NC}"
-fi
-
-echo -e "${GREEN}API_URL configured${NC}\n"
-
-echo -e "${YELLOW}Step 4: Preparing Baileys auth directory...${NC}"
-
-AUTH_PATH="${BAILEYS_AUTH_PATH:-/app/.baileys_auth}"
-
-if [ ! -d "$AUTH_PATH" ]; then
-    mkdir -p "$AUTH_PATH"
-fi
-
-echo -e "${GREEN}Auth directory ready: $AUTH_PATH${NC}\n"
-
-echo -e "${YELLOW}Step 5: Checking directory permissions...${NC}"
-
-if [ ! -w "$AUTH_PATH" ]; then
-    echo -e "${RED}$AUTH_PATH is not writable by the container user (UID $(id -u)).${NC}"
-    echo -e "${RED}On the host run: scripts/prepare_dirs.sh   (or: sudo chown -R 10001:10001 sessions data)${NC}"
-    exit 1
-fi
-chmod 700 "$AUTH_PATH" 2>/dev/null || true
-
-echo -e "${GREEN}Permissions OK${NC}\n"
-
-echo -e "${YELLOW}Step 6: Starting FastAPI server...${NC}"
-
-cd /app
-
-export PYTHONPATH=/app:$PYTHONPATH
-
-if [ -f "/app/whatsapp/whatsapp_api.py" ]; then
-    python -m whatsapp.whatsapp_api &
-    API_PID=$!
-    echo -e "${GREEN}FastAPI started (PID: $API_PID)${NC}"
-    echo -e "${BLUE}   Listening on port ${WHATSAPP_API_PORT:-8000} inside the container (token required)${NC}\n"
-else
-    echo -e "${RED}whatsapp/whatsapp_api.py not found!${NC}"
-    exit 1
-fi
-
-echo -e "${BLUE}⏳ Waiting for API to initialize...${NC}"
-
-for i in {1..20}; do
-    if curl -fsS "http://127.0.0.1:${WHATSAPP_API_PORT:-8000}/health" >/dev/null 2>&1; then
-        echo -e "${GREEN}API is healthy${NC}\n"
-        break
-    fi
-    if ! kill -0 "$API_PID" 2>/dev/null; then
-        echo -e "${RED}The API process exited during startup. Check the messages above.${NC}"
-        exit 1
-    fi
-    if [ "$i" -eq 20 ]; then
-        echo -e "${RED}API did not become healthy within 20s.${NC}"
-        exit 1
-    else
-        echo -e "${BLUE}   Attempt $i/20...${NC}"
-        sleep 1
-    fi
-done
-
-echo -e "${YELLOW}Step 7: Starting WhatsApp Bot (Baileys)...${NC}\n"
-
-export API_URL=${API_URL}
-export BAILEYS_AUTH_PATH=${AUTH_PATH}
-
-echo -e "${BLUE}   Bot will use API: $API_URL${NC}\n"
-
-BOT_PATH=""
-if [ -f "/app/dist/whatsapp_bot.js" ]; then
-    BOT_PATH="/app/dist/whatsapp_bot.js"
-else
-    echo -e "${RED}Could not find compiled Baileys bot at /app/dist/whatsapp_bot.js${NC}"
-    echo -e "${RED}   Did the TypeScript build (npm run build) run during image build?${NC}"
-    exit 1
-fi
-
-echo -e "${BLUE}   Bot file: $BOT_PATH${NC}"
-
-node "$BOT_PATH" &
-BOT_PID=$!
-echo -e "${GREEN}WhatsApp Bot started (PID: $BOT_PID)${NC}\n"
-
-echo -e "${BLUE}════════════════════════════════════════════════════════${NC}"
-echo -e "${GREEN}🚀 PesaPilot is ONLINE and READY${NC}"
-echo -e "${BLUE}════════════════════════════════════════════════════════${NC}\n"
-
-echo -e "${BLUE}Running processes:${NC}"
-echo -e "${BLUE}   API:  port ${WHATSAPP_API_PORT:-8000} (host exposure is set by API_BIND)${NC}"
-echo -e "${BLUE}   Bot:  WhatsApp (Baileys, multi-device socket)${NC}"
-echo -e "${BLUE}   API_URL: $API_URL${NC}\n"
-
-
-cleanup() {
-    echo -e "\n${YELLOW}Shutting down gracefully...${NC}"
-
-    if kill -0 "$API_PID" 2>/dev/null; then
-        echo -e "${BLUE}   Stopping FastAPI (PID: $API_PID)...${NC}"
-        kill -TERM "$API_PID" 2>/dev/null || true
-        wait "$API_PID" 2>/dev/null || true
-        echo -e "${GREEN}   FastAPI stopped${NC}"
-    fi
-
-    if kill -0 "$BOT_PID" 2>/dev/null; then
-        echo -e "${BLUE}   Stopping WhatsApp Bot (PID: $BOT_PID)...${NC}"
-        kill -TERM "$BOT_PID" 2>/dev/null || true
-        wait "$BOT_PID" 2>/dev/null || true
-        echo -e "${GREEN}   WhatsApp Bot stopped${NC}"
-    fi
-
-    echo -e "${GREEN}Shutdown complete${NC}"
-    exit 0
+    if len(raw) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw):
+        key = bytes.fromhex(raw)
+    else:
+        key = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
+except (ValueError, binascii.Error):
+    raise SystemExit(1)
+raise SystemExit(0 if len(key) == 32 else 1)
+PY
 }
 
-trap cleanup SIGTERM SIGINT
+wait_for_db() {
+    local user="$1" password_var="$2" attempt
 
-wait -n
+    require_env PP_DB_HOST PP_DB_PORT PP_DB_NAME
+    export PP_ENTRYPOINT_DB_USER="$user"
+    export PP_ENTRYPOINT_DB_PASSWORD="${!password_var:-}"
 
-echo -e "${RED}A process exited unexpectedly${NC}"
-echo -e "${RED}   API PID: $API_PID, Bot PID: $BOT_PID${NC}"
+    for ((attempt = 1; attempt <= 30; attempt++)); do
+        if python - <<'PY' >/dev/null 2>&1
+import os
+import psycopg2
 
-kill -TERM "$API_PID" 2>/dev/null || true
-kill -TERM "$BOT_PID" 2>/dev/null || true
-wait 2>/dev/null || true
+conn = psycopg2.connect(
+    host=os.environ["PP_DB_HOST"],
+    port=int(os.environ["PP_DB_PORT"]),
+    dbname=os.environ["PP_DB_NAME"],
+    user=os.environ["PP_ENTRYPOINT_DB_USER"],
+    password=os.environ["PP_ENTRYPOINT_DB_PASSWORD"],
+    connect_timeout=3,
+)
+conn.close()
+PY
+        then
+            log "database reachable as $user"
+            unset PP_ENTRYPOINT_DB_USER PP_ENTRYPOINT_DB_PASSWORD
+            return 0
+        fi
+        sleep 1
+    done
+    unset PP_ENTRYPOINT_DB_USER PP_ENTRYPOINT_DB_PASSWORD
+    die "database not reachable as $user after 30s"
+}
 
-exit 1
+role="${1:-}"
+case "$role" in
+    migrate|api|core|worker)
+        shift
+        ;;
+    python|scripts/migrate.py|-*)
+        # Compatibility with older commands such as:
+        #   docker compose run --rm migrate python scripts/migrate.py --status
+        exec "$@"
+        ;;
+    "")
+        die "missing role (expected migrate, api, core or worker)"
+        ;;
+    *)
+        die "unknown role: $role"
+        ;;
+esac
+
+require_env PP_CONTEXT_KEY
+validate_context_key || die "PP_CONTEXT_KEY must decode to 32 bytes"
+
+PP_DB_SUPERUSER="${PP_DB_SUPERUSER:-postgres}"
+case "$role" in
+    migrate)
+        require_env PP_DB_SUPERUSER_PASSWORD PP_API_DB_PASSWORD PP_WORKER_DB_PASSWORD PP_JOIN_CODE
+        wait_for_db "$PP_DB_SUPERUSER" PP_DB_SUPERUSER_PASSWORD
+        ;;
+    api)
+        require_env PP_DB_ROLE PP_API_DB_PASSWORD PP_PUBLIC_BASE_URL PP_ALLOWED_HOSTS
+        [ "$PP_DB_ROLE" = "pp_api" ] || die "api must use PP_DB_ROLE=pp_api"
+        wait_for_db "$PP_DB_ROLE" PP_API_DB_PASSWORD
+        ;;
+    core)
+        require_env PP_DB_ROLE PP_WORKER_DB_PASSWORD PP_ENCRYPTION_KEY PP_HMAC_KEY \
+                    PP_INTERNAL_TOKEN PP_PUBLIC_BASE_URL
+        [ "$PP_DB_ROLE" = "pp_worker" ] || die "core must use PP_DB_ROLE=pp_worker"
+        wait_for_db "$PP_DB_ROLE" PP_WORKER_DB_PASSWORD
+        ;;
+    worker)
+        require_env PP_DB_ROLE PP_WORKER_DB_PASSWORD PP_PUBLIC_BASE_URL
+        [ "$PP_DB_ROLE" = "pp_worker" ] || die "worker must use PP_DB_ROLE=pp_worker"
+        wait_for_db "$PP_DB_ROLE" PP_WORKER_DB_PASSWORD
+        ;;
+esac
+
+cd "$APP_DIR"
+export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
+log "starting $role"
+
+case "$role" in
+    migrate)
+        exec python scripts/migrate.py "$@"
+        ;;
+    api)
+        exec uvicorn app.api.public:app_factory --factory \
+            --host 0.0.0.0 --port 8000 --no-server-header --no-access-log \
+            --proxy-headers "$@"
+        ;;
+    core)
+        exec uvicorn app.api.internal:app_factory --factory \
+            --host 0.0.0.0 --port 8000 --no-server-header --no-access-log "$@"
+        ;;
+    worker)
+        exec python -m app.worker "$@"
+        ;;
+esac
