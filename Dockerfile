@@ -12,12 +12,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
-COPY server/requirements.txt ./
-RUN pip install --require-hashes -r requirements.txt
-RUN groupadd --gid 10001 pesapilot \
+COPY requirements.txt ./
+RUN pip install -r requirements.txt \
+    && groupadd --gid 10001 pesapilot \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pesapilot
-COPY server/app ./app
+COPY app ./app
 COPY src ./src
+COPY scripts ./scripts
 COPY schema ./schema
 COPY --from=web /web/dist ./web_dist
 USER 10001:10001

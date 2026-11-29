@@ -85,12 +85,32 @@ def _anomaly_fallback_text(anomalies: List[Dict], limit: int = 5) -> str:
 
 
 class MpesaAnalyzer:
-    def __init__(self):
-        self.db = PostgresDB()
-        if self.db.get_user() is None:
-            self.db.ensure_local_user()
-        self.groq = GroqClient()
+    def __init__(self, db: Optional[PostgresDB] = None, user_id: Optional[str] = None):
+        if db is not None:
+            self.db = db
+            if user_id:
+                self.db.set_user(user_id)
+        elif user_id is not None:
+            self.db = PostgresDB(user_id=user_id)
+        else:
+            # Local Streamlit/dev path only. API services always pass a user.
+            self.db = PostgresDB()
+            if self.db.get_user() is None:
+                self.db.ensure_local_user()
+        self.groq = GroqClient(cache_namespace=self.db.get_user() or 'anon')
         self._cache: Dict = {}
+
+    def _cache_key(self, name: str) -> str:
+        """Namespace every cache entry by user and by the last completed ingest."""
+        uid = self.db.get_user() or 'anon'
+        stamp = 'none'
+        get_stamp = getattr(self.db, 'get_ingest_stamp', None)
+        if callable(get_stamp):
+            try:
+                stamp = str(get_stamp() or 'none')
+            except Exception:
+                stamp = 'none'
+        return f'{uid}|{stamp}|{name}'
 
     def _cache_get(self, key: str):
         entry = self._cache.get(key)
@@ -111,7 +131,7 @@ class MpesaAnalyzer:
         self._cache.clear()
 
     def get_frame(self, days: Optional[int] = None) -> pd.DataFrame:
-        key = f'frame_{days}'
+        key = self._cache_key(f'frame_{days}')
         cached = self._cache_get(key)
         if cached is not None:
             return cached
@@ -235,7 +255,7 @@ class MpesaAnalyzer:
             }
 
     def get_dashboard_data(self, days: Optional[int] = None, force_refresh: bool = False) -> Dict:
-        cache_key = f'dashboard_{days}'
+        cache_key = self._cache_key(f'dashboard_{days}')
         if not force_refresh:
             cached = self._cache_get(cache_key)
             if cached is not None:
@@ -298,7 +318,7 @@ class MpesaAnalyzer:
         }
 
     def get_smart_anomalies(self, days: Optional[int] = None, force_refresh: bool = False) -> Dict:
-        cache_key = f'smart_anomalies_{days}'
+        cache_key = self._cache_key(f'smart_anomalies_{days}')
         if not force_refresh:
             cached = self._cache_get(cache_key)
             if cached is not None:

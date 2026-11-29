@@ -1,0 +1,144 @@
+"""Background worker: staged import processing and outbox fan-out."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import signal
+import time
+from typing import Any, Dict, List
+
+import pandas as pd
+
+from app.api.deps import analyzer_for, clip as _clip
+from app.config import database, env_int
+from src.chat_common import period_summary_text
+from src.timeutil import last_full_week
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+HEARTBEAT = pathlib.Path(os.getenv('PP_WORKER_HEARTBEAT', '/tmp/pp-worker-alive'))
+BATCH_LIMIT = env_int('PP_IMPORT_BATCH_LIMIT', 10, 1, 20)
+FANOUT_SECONDS = env_int('PP_FANOUT_SECONDS', 300, 30, 86_400)
+POLL_SECONDS = 2
+
+_running = True
+
+
+def _stop(_signum, _frame) -> None:
+    global _running
+    _running = False
+
+
+def _decode_payload(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, str):
+        value = json.loads(raw)
+    else:
+        value = raw
+    if not isinstance(value, list):
+        raise ValueError('invalid batch payload')
+    return [row for row in value if isinstance(row, dict)]
+
+
+def process_import_batches() -> int:
+    db = database('pp_worker')
+    claims = db.claim_import_batches(BATCH_LIMIT)
+    done = 0
+    for batch in claims:
+        batch_id = batch['id']
+        uid = batch['user_id']
+        import_id = batch['import_id']
+        attempts = int(batch.get('attempts') or 0)
+        try:
+            payload = _decode_payload(batch.get('payload'))
+            view = database('pp_worker').for_user(uid)
+            # A re-claimed batch may have inserted some rows before its lease
+            # expired.  DO NOTHING plus the real rowcount keeps retries from
+            # inflating imports.inserted past the distinct transaction count.
+            inserted = view.insert_transactions(
+                pd.DataFrame(payload), batch_size=200, overwrite=False,
+                import_id=import_id, count_inserts_only=True,
+            )
+            duplicates = max(0, len(payload) - inserted)
+            db.complete_import_batch(
+                batch_id, uid, import_id, int(batch.get('message_count') or len(payload)),
+                inserted, duplicates, 0,
+            )
+            done += 1
+        except Exception as exc:
+            logger.warning('Import batch %s failed (attempt %s): %s', batch_id, attempts, exc)
+            db.fail_import_batch(batch_id, uid, import_id, attempts, str(exc)[:500])
+    return done
+
+
+def fanout_weekly() -> int:
+    db = database('pp_worker')
+    start, _end = last_full_week()
+    dedupe = f'weekly:{start.isoformat()}'
+    sent = 0
+    for uid in db.list_users_for('weekly'):
+        try:
+            report = analyzer_for(uid, 'pp_worker').get_period_report('week')
+            body = _clip(period_summary_text(report, 'week'))
+            if body and db.enqueue_outbox(uid, 'weekly_summary', body, dedupe):
+                sent += 1
+        except Exception as exc:
+            logger.warning('Weekly fan-out failed for %s: %s', uid, exc)
+    return sent
+
+
+def fanout_budget_alerts() -> int:
+    db = database('pp_worker')
+    sent = 0
+    for uid in db.list_users_for('budgets'):
+        try:
+            alerts = analyzer_for(uid, 'pp_worker').check_budget_alerts()
+        except Exception as exc:
+            logger.warning('Budget check failed for %s: %s', uid, exc)
+            continue
+        for alert in alerts:
+            key = f"budget:{alert.get('category')}:{alert.get('alert_level')}:{alert.get('period_start')}"[:120]
+            if db.enqueue_outbox(uid, 'budget_alert', _clip(alert.get('message')), key):
+                sent += 1
+    return sent
+
+
+def run_once() -> None:
+    processed = process_import_batches()
+    if processed:
+        logger.info('Processed %s import batch(es)', processed)
+
+
+def main() -> None:
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    logger.info('PesaPilot worker started')
+    next_fanout = 0.0
+    try:
+        while _running:
+            try:
+                run_once()
+                now = time.monotonic()
+                if now >= next_fanout:
+                    weekly = fanout_weekly()
+                    alerts = fanout_budget_alerts()
+                    database('pp_worker')._execute('SELECT app.purge_expired()', user_id=None)
+                    logger.info('Fan-out: %s weekly, %s budget alerts', weekly, alerts)
+                    next_fanout = now + FANOUT_SECONDS
+                HEARTBEAT.write_text(str(int(time.time())))
+            except Exception as exc:
+                logger.exception('Worker loop error: %s', exc)
+            time.sleep(POLL_SECONDS)
+    finally:
+        try:
+            HEARTBEAT.unlink(missing_ok=True)
+        except OSError:
+            pass
+        logger.info('PesaPilot worker stopped')
+
+
+if __name__ == '__main__':
+    main()

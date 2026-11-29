@@ -16,6 +16,7 @@ x-server-db: &server-db
   PP_DB_PORT: "5432"
   PP_DB_NAME: ${PP_DB_NAME:-pesapilot-_db}
   PP_DB_SSLMODE: disable
+  PP_CONTEXT_KEY: ${PP_CONTEXT_KEY:?run scripts/gen-secrets.sh}
 
 services:
   db:
@@ -43,46 +44,51 @@ services:
   migrate:
     <<: *hardened
     restart: "no"
-    build: {context: ., dockerfile: server/Dockerfile}
-    command: ["python", "-m", "app.migrate"]
+    build: {context: ., dockerfile: Dockerfile}
+    command: ["python", "scripts/migrate.py"]
     environment:
       <<: *server-db
       PP_DB_SUPERUSER: postgres
       PP_DB_SUPERUSER_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?}
       PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+      PP_JOIN_CODE: ${PP_JOIN_CODE:?run scripts/gen-secrets.sh}
+      PP_JOIN_CODE_TTL_DAYS: ${PP_JOIN_CODE_TTL_DAYS:-30}
     depends_on:
       db: {condition: service_healthy}
     networks: [db_net]
 
   api:
     <<: *hardened
-    build: {context: ., dockerfile: server/Dockerfile}
+    build: {context: ., dockerfile: Dockerfile}
     command: ["uvicorn", "app.api.public:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
               "--no-server-header", "--no-access-log", "--proxy-headers"]
     environment:
       <<: *server-db
-      FORWARDED_ALLOW_IPS: 172.30.0.0/24
+      PP_DB_ROLE: pp_api
       PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
       PP_PUBLIC_BASE_URL: ${PP_PUBLIC_BASE_URL:?set your https URL}
       PP_ALLOWED_HOSTS: ${PP_ALLOWED_HOSTS:?set your domain}
-      PP_MAX_USERS: ${PP_MAX_USERS:-500}
+      PP_MAX_TRANSACTIONS_PER_USER: ${PP_MAX_TRANSACTIONS_PER_USER:-100000}
+      PP_UPLOAD_MAX_BYTES: ${PP_UPLOAD_MAX_BYTES:-26214400}
+      FORWARDED_ALLOW_IPS: 172.30.0.0/24
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [db_net, edge]
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,urllib.request as u;h=os.environ['PP_ALLOWED_HOSTS'].split(',')[0];u.urlopen(u.Request('http://127.0.0.1:8000/healthz',headers={'Host':h}),timeout=3)"]
+      test: ["CMD", "python", "-c", "import os,urllib.request as u;h=os.environ['PP_ALLOWED_HOSTS'].split(',')[0].strip();u.urlopen(u.Request('http://127.0.0.1:8000/healthz',headers={'Host':h}),timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
 
   core:
     <<: *hardened
-    build: {context: ., dockerfile: server/Dockerfile}
+    build: {context: ., dockerfile: Dockerfile}
     command: ["uvicorn", "app.api.internal:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
               "--no-server-header", "--no-access-log"]
     environment:
       <<: *server-db
+      PP_DB_ROLE: pp_worker
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
       PP_ENCRYPTION_KEY: ${PP_ENCRYPTION_KEY:?}
       PP_HMAC_KEY: ${PP_HMAC_KEY:?}
@@ -93,7 +99,7 @@ services:
       PP_CONSENT_VERSION: ${PP_CONSENT_VERSION:-2026-11-v1}
       PP_SUPPORT_CONTACT: ${PP_SUPPORT_CONTACT:-the PesaPilot- operator}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      PP_LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
+      LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -106,15 +112,26 @@ services:
 
   worker:
     <<: *hardened
-    build: {context: ., dockerfile: server/Dockerfile}
+    build: {context: ., dockerfile: Dockerfile}
     command: ["python", "-m", "app.worker"]
     environment:
       <<: *server-db
+      PP_DB_ROLE: pp_worker
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
+      PP_PUBLIC_BASE_URL: ${PP_PUBLIC_BASE_URL:?}
       PP_MAX_TRANSACTIONS_PER_USER: ${PP_MAX_TRANSACTIONS_PER_USER:-100000}
+      PP_FANOUT_SECONDS: ${PP_FANOUT_SECONDS:-300}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
+      PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [db_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys,time;p=pathlib.Path('/tmp/pp-worker-alive');sys.exit(0 if p.exists() and time.time()-p.stat().st_mtime<300 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
 
   bot:
     <<: *hardened

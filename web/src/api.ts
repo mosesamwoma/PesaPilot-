@@ -9,7 +9,7 @@ export class ApiError extends Error {
 
 export interface ImportStatus {
   import_id: string;
-  status: 'open' | 'closed' | 'done' | 'failed';
+  status: 'open' | 'closed' | 'queued' | 'running' | 'done' | 'failed';
   batches_received: number;
   batches_done: number;
   messages_received: number;

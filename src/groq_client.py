@@ -53,12 +53,12 @@ class _ResponseCache:
         self._store: dict = {}
 
     @staticmethod
-    def _key(system: str, user: str) -> str:
-        raw = f"{system}||{user}"
+    def _key(system: str, user: str, namespace: str = '') -> str:
+        raw = f"{namespace}||{system}||{user}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
-    def get(self, system: str, user: str):
-        key = self._key(system, user)
+    def get(self, system: str, user: str, namespace: str = ''):
+        key = self._key(system, user, namespace)
         entry = self._store.get(key)
         if entry and time.time() < entry['expires_at']:
             logger.debug(f"Cache HIT  [{key[:12]}]")
@@ -68,8 +68,8 @@ class _ResponseCache:
             del self._store[key]
         return None
 
-    def set(self, system: str, user: str, response: str, ttl: int):
-        key = self._key(system, user)
+    def set(self, system: str, user: str, response: str, ttl: int, namespace: str = ''):
+        key = self._key(system, user, namespace)
         if len(self._store) >= _CACHE_MAX_ENTRIES:
             now = time.time()
             self._store = {k: v for k, v in self._store.items() if now < v['expires_at']}
@@ -102,7 +102,10 @@ TTL_CHAT       =  300
 
 
 class GroqClient:
-    def __init__(self):
+    def __init__(self, cache_namespace: str = ''):
+        # The response cache is process-global, so every entry must be scoped
+        # to the user whose data was used to build the prompt.
+        self._cache_ns = str(cache_namespace or 'anon')
         api_key = (os.getenv('GROQ_API_KEY') or '').strip()
         if is_placeholder(api_key):
             self.client = None
@@ -163,12 +166,12 @@ class GroqClient:
 
     def _cached_chat(self, system: str, user: str, ttl: int, model: Optional[str] = None,
                       max_tokens: Optional[int] = None) -> str:
-        cached = _cache.get(system, user)
+        cached = _cache.get(system, user, self._cache_ns)
         if cached is not None:
             return cached
         response = self._chat(system, user, model=model, max_tokens=max_tokens)
         if response:
-            _cache.set(system, user, response, ttl=ttl)
+            _cache.set(system, user, response, ttl=ttl, namespace=self._cache_ns)
         return response
 
     @staticmethod

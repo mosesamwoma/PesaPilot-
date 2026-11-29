@@ -1,0 +1,183 @@
+"""Streaming SMS-XML ingest for the token-gated upload page.
+
+The parsing rules are deliberately delegated to ``MpesaParser`` so a file
+upload classifies transactions exactly like the SMS path.  This module only
+batches the records and validates them against the database constraints.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple
+
+from lxml import etree
+
+from src.constants import INCOME_TYPES, SPENDING_TYPES
+from src.parse_sms import MpesaParser
+from src.timeutil import from_epoch_ms
+
+BATCH_SIZE = 250
+
+_TX_ID_RE = re.compile(r'^[A-Z0-9]{10}$')
+_CATEGORY_RE = re.compile(r'^[a-z]{3,20}$')
+_TYPES = frozenset(SPENDING_TYPES) | frozenset(INCOME_TYPES)
+
+
+def _mask_phone(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    phone = str(raw).strip()
+    if not phone or phone.lower() in ('none', 'nan', 'null'):
+        return None
+    if '*' in phone or len(phone) < 8:
+        return phone[:20]
+    return (phone[:4] + '***' + phone[-3:])[:20]
+
+
+def _iso_timestamp(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize(record: Dict[str, Any]) -> Dict[str, Any] | None:
+    tx_id = str(record.get('transaction_id') or '').strip().upper()
+    if not _TX_ID_RE.fullmatch(tx_id):
+        return None
+
+    try:
+        amount = round(float(record.get('amount')), 2)
+    except (TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+
+    tx_type = str(record.get('type') or 'debit').strip().lower()
+    if tx_type not in _TYPES:
+        tx_type = 'debit'
+
+    category = re.sub(r'[^a-z]', '', str(record.get('merchant_category') or 'other').lower())[:20]
+    if not _CATEGORY_RE.fullmatch(category):
+        category = 'other'
+
+    try:
+        fee = max(0.0, round(float(record.get('transaction_cost') or 0), 2))
+    except (TypeError, ValueError):
+        fee = 0.0
+
+    balance = None
+    if record.get('balance') is not None:
+        try:
+            candidate = round(float(record['balance']), 2)
+            if candidate >= 0:
+                balance = candidate
+        except (TypeError, ValueError):
+            pass
+
+    timestamp = _iso_timestamp(record.get('timestamp') or record.get('readable_date'))
+    if timestamp is None:
+        return None
+
+    recipient = str(record.get('recipient') or 'Unknown').strip()[:120] or 'Unknown'
+    return {
+        'transaction_id': tx_id,
+        'occurred_at': timestamp,
+        'timestamp': timestamp,
+        'type': tx_type,
+        'amount': amount,
+        'balance': balance,
+        'transaction_cost': fee,
+        'fee': fee,
+        'recipient': recipient,
+        'counterparty': recipient,
+        'phone': _mask_phone(record.get('phone')),
+        'merchant_category': category,
+        'category': category,
+    }
+
+
+def parse_web_batch(messages: List[Dict[str, Any]],
+                    parser: Optional[MpesaParser] = None) -> Tuple[List[Dict[str, Any]], int]:
+    """Normalize the browser's ``{t, b}`` SMS records using the shared parser."""
+    parser = parser or MpesaParser()
+    normalized: List[Dict[str, Any]] = []
+    rejected = 0
+    for item in messages:
+        if not isinstance(item, dict):
+            rejected += 1
+            continue
+        body = item.get('b')
+        if not isinstance(body, str) or not (10 <= len(body) <= 1000):
+            rejected += 1
+            continue
+        record = parser._parse_sms_text(body)
+        if record is None:
+            rejected += 1
+            continue
+        occurred = from_epoch_ms(item.get('t'))
+        if occurred is not None:
+            record['timestamp'] = occurred.isoformat()
+        result = _normalize(record)
+        if result is None:
+            rejected += 1
+            continue
+        normalized.append(result)
+    return normalized, rejected
+
+
+def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[List[Dict[str, Any]]], int, int, int]:
+    """Return (batches, messages_seen, rejected, duplicates)."""
+    parser = MpesaParser()
+    records: Dict[str, Dict[str, Any]] = {}
+    messages_seen = 0
+    rejected = 0
+    duplicates = 0
+
+    context = etree.iterparse(
+        fileobj,
+        events=('end',),
+        tag='sms',
+        recover=True,
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        huge_tree=False,
+    )
+    for _, elem in context:
+        try:
+            if not parser._is_inbound_mpesa(elem):
+                continue
+            messages_seen += 1
+            parsed = parser._parse_sms(elem)
+            normalized = _normalize(parsed or {})
+            if normalized is None:
+                rejected += 1
+                continue
+            tx_id = normalized['transaction_id']
+            previous = records.get(tx_id)
+            if previous is not None:
+                duplicates += 1
+                if previous.get('balance') is None and normalized.get('balance') is not None:
+                    records[tx_id] = normalized
+                continue
+            records[tx_id] = normalized
+        finally:
+            elem.clear()
+            while elem.getprevious() is not None:
+                parent = elem.getparent()
+                if parent is None:
+                    break
+                del parent[0]
+
+    ordered = sorted(records.values(), key=lambda row: (row['timestamp'], row['transaction_id']))
+    if len(ordered) > max_transactions:
+        raise ValueError(
+            f"File contains {len(ordered)} transactions; this account allows {max_transactions}."
+        )
+
+    batches = [ordered[i:i + BATCH_SIZE] for i in range(0, len(ordered), BATCH_SIZE)]
+    return batches, messages_seen, rejected, duplicates

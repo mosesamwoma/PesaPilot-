@@ -5,7 +5,7 @@ _FORBIDDEN_SQL = re.compile(
     r'SET_CONFIG|CURRENT_SETTING|DBLINK|PG_[A-Z_]+|LO_[A-Z_]+|INFORMATION_SCHEMA|'
     r'CURRENT_USER|SESSION_USER|CURRENT_DATABASE|CURRENT_SCHEMA|VERSION|'
     r'NEXTVAL|SETVAL|GENERATE_SERIES|REPEAT|LISTEN|NOTIFY|VACUUM|ANALYZE|LOCK|DO|'
-    r'REG[A-Z]+|XMLPARSE|XMLELEMENT|QUERY_TO_XML|TABLE_TO_XML|CURSOR_TO_XML)\b',
+    r'REGEXP|SIMILAR|XMLPARSE|XMLELEMENT|QUERY_TO_XML|TABLE_TO_XML|CURSOR_TO_XML)\b',
     re.IGNORECASE,
 )
 _LOCKING_CLAUSE = re.compile(r'\bFOR\s+(?:NO\s+KEY\s+UPDATE|KEY\s+SHARE|SHARE|UPDATE)\b', re.IGNORECASE)
@@ -15,6 +15,18 @@ _DOLLAR_QUOTE = re.compile(r'\$\w*\$')
 _QUOTED_IDENT = re.compile(r'"')
 _CALL = re.compile(r'\b([a-z_][a-z0-9_]*)\s*\(', re.IGNORECASE)
 _MAX_SQL_CHARS = 4000
+
+# AI-written SQL runs under pp_query, which is granted SELECT only on these two
+# tables.  The guard rejects every other relation before the query reaches the
+# database, so a prompt cannot even probe the service tables.
+_ALLOWED_TABLES = frozenset({'transactions', 'budgets'})
+_SENSITIVE_TABLES = frozenset({
+    'users', 'user_identities', 'link_tokens', 'sessions', 'imports', 'import_batches',
+    'outbox', 'inbound_dedupe', 'audit_log', 'join_codes', 'context_key',
+    'anomalies', 'anomaly_baselines', 'schema_migrations',
+})
+_CTE_NAME = re.compile(r'(?:\bwith|,)\s*([a-z_][a-z0-9_]*)\s*(?:\([^)]*\))?\s+as\s*\(', re.IGNORECASE)
+_RELATION = re.compile(r'\b(?:from|join)\s+([a-z_][a-z0-9_]*)', re.IGNORECASE)
 
 _ALLOWED_CALLS = frozenset({
     'sum', 'avg', 'count', 'min', 'max', 'stddev', 'stddev_pop', 'stddev_samp', 'variance', 'var_pop',
@@ -58,5 +70,13 @@ def is_safe_select_sql(sql) -> bool:
         return False
     for match in _CALL.finditer(code):
         if match.group(1).lower() not in _ALLOWED_CALLS:
+            return False
+
+    lowered = code.lower()
+    if any(re.search(rf'\b{name}\b', lowered) for name in _SENSITIVE_TABLES):
+        return False
+    ctes = {m.group(1).lower() for m in _CTE_NAME.finditer(lowered)}
+    for match in _RELATION.finditer(lowered):
+        if match.group(1).lower() not in _ALLOWED_TABLES and match.group(1).lower() not in ctes:
             return False
     return True

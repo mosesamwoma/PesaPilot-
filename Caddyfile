@@ -11,20 +11,34 @@
 {$PP_DOMAIN} {
 	encode zstd gzip
 
-	@internal path /internal/*
-	respond @internal 404
-
-	request_body {
-		max_size 1MB
-	}
-
 	header {
 		-Server
 	}
 
-	reverse_proxy api:8000 {
-		transport http {
-			response_header_timeout 60s
+	# Only the token-gated upload form gets a larger body limit.  Every other
+	# public route (including a hypothetical /internal/* path) stays at 1 MB.
+	handle /u/* {
+		request_body {
+			max_size 25MB
+		}
+		reverse_proxy api:8000 {
+			transport http {
+				response_header_timeout 60s
+			}
+		}
+	}
+
+	handle {
+		@internal path /internal/*
+		respond @internal 404
+
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:8000 {
+			transport http {
+				response_header_timeout 60s
+			}
 		}
 	}
 }
