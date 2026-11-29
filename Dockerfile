@@ -17,6 +17,7 @@ RUN pip install --require-hashes -r requirements.txt
 RUN groupadd --gid 10001 pesapilot \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pesapilot
 COPY server/app ./app
+COPY src ./src
 COPY schema ./schema
 COPY --from=web /web/dist ./web_dist
 USER 10001:10001
