@@ -8,7 +8,7 @@ Every account is isolated by PostgreSQL row-level security.
 
 ```
 Browser ── HTTPS/Caddy ──> api (public, pp_api) ──────┐
-WhatsApp ── Baileys bot ──> core (pp_worker) ─────────┼──> PostgreSQL
+WhatsApp ── Baileys bot ──> core (pp_worker) ─────────┼──> PostgreSQL on the host
                             worker (pp_worker) ───────┘
 ```
 
@@ -19,7 +19,7 @@ WhatsApp ── Baileys bot ──> core (pp_worker) ─────────
 | `worker` | `pp_worker` | DB password, context key, Groq key | nothing, no listener |
 | `bot` | none | internal token | WhatsApp and `core` |
 | `caddy` | none | TLS certificates | internet |
-| `db` | none | data | internal network only |
+| PostgreSQL | none | data | host only, containers via Docker gateway |
 
 Python services start through `entrypoint_baileys.sh`, which validates the
 role-specific environment, waits for PostgreSQL, then `exec`s the service.
@@ -51,8 +51,8 @@ Old single-user code is not part of this repo. Its useful behavior now lives in
 
 ## Quick start
 
-Requirements: Docker with the Compose plugin, a domain pointing at the server,
-and ports 80/443 open.
+Requirements: Docker with the Compose plugin, PostgreSQL 15 or newer running on
+the host, a domain pointing at the server, and ports 80/443 open.
 
 ```bash
 git clone https://github.com/mosesamwoma/PesaPilot-.git
@@ -66,6 +66,40 @@ docker compose logs -f bot
 
 Pair the WhatsApp number when the QR code appears, or set
 `BOT_PAIRING_NUMBER` for a pairing code. Use a dedicated number.
+
+### Host PostgreSQL
+
+Compose does not run a database container. It reaches the host database through
+`host.docker.internal`, mapped by `extra_hosts` in `docker-compose.yml`.
+
+Prepare the host database once, using the matching value from `.env`:
+
+```bash
+sudo -u postgres psql -c "ALTER USER postgres PASSWORD '<PP_DB_SUPERUSER_PASSWORD>';"
+sudo -u postgres createdb pesapilot-_db   # or your PP_DB_NAME
+```
+
+Allow the Docker bridge to connect. In `postgresql.conf`:
+
+```conf
+listen_addresses = 'localhost,172.17.0.1'
+```
+
+In `pg_hba.conf` (replace `pesapilot-_db` with your `PP_DB_NAME`):
+
+```conf
+host  pesapilot-_db  postgres,pp_api,pp_worker  172.16.0.0/12  scram-sha-256
+```
+
+Then restart PostgreSQL and, if UFW is active, allow the Docker subnet:
+
+```bash
+sudo systemctl restart postgresql
+sudo ufw allow from 172.16.0.0/12 to any port 5432 proto tcp
+```
+
+The `migrate` service creates `pp_api` and `pp_worker` and applies the schema.
+It waits for the host database before starting the other services.
 
 Check or re-run migrations with:
 

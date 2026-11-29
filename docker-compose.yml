@@ -39,6 +39,7 @@ services:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
     command: ["api"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_api
@@ -50,7 +51,7 @@ services:
       FORWARDED_ALLOW_IPS: 172.30.0.0/24
     depends_on:
       migrate: {condition: service_completed_successfully}
-    networks: [db_net, edge]
+    networks: [edge, app_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,urllib.request as u;h=os.environ['PP_ALLOWED_HOSTS'].split(',')[0].strip();u.urlopen(u.Request('http://127.0.0.1:8000/healthz',headers={'Host':h}),timeout=3)"]
       interval: 15s
@@ -61,6 +62,7 @@ services:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
     command: ["core"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_worker
@@ -78,7 +80,7 @@ services:
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
     depends_on:
       migrate: {condition: service_completed_successfully}
-    networks: [db_net, app_net]
+    networks: [app_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
       interval: 15s
@@ -89,6 +91,7 @@ services:
     <<: *hardened
     build: {context: ., dockerfile: Dockerfile}
     command: ["worker"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       <<: *server-db
       PP_DB_ROLE: pp_worker
@@ -101,7 +104,7 @@ services:
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
     depends_on:
       migrate: {condition: service_completed_successfully}
-    networks: [db_net]
+    networks: [app_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import pathlib,sys,time;p=pathlib.Path('/tmp/pp-worker-alive');sys.exit(0 if p.exists() and time.time()-p.stat().st_mtime<300 else 1)"]
       interval: 60s
@@ -148,8 +151,6 @@ services:
       options: {max-size: "10m", max-file: "3"}
 
 networks:
-  db_net:
-    internal: true
   app_net: {}
   edge:
     ipam:
@@ -157,7 +158,6 @@ networks:
         - subnet: 172.30.0.0/24
 
 volumes:
-  pgdata:
   baileys:
   caddy_data:
   caddy_config:

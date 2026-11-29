@@ -237,8 +237,8 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
 
     if not user or not password or not dbname:
         raise ValueError(
-            "Missing database credentials. Set PP_WORKER_DB_PASSWORD / PP_DB_NAME "
-            "(via scripts/gen-secrets.sh) or POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB in .env."
+            "Missing database credentials. Set PP_DB_HOST / PP_DB_PORT / PP_DB_NAME "
+            "and PP_API_DB_PASSWORD or PP_WORKER_DB_PASSWORD in .env."
         )
 
     kwargs: Dict[str, Any] = {
