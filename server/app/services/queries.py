@@ -47,7 +47,7 @@ def recent(conn: psycopg.Connection, limit: int = 5) -> list[dict]:
 def latest_balance(conn: psycopg.Connection) -> dict | None:
     row = conn.execute(
         "SELECT balance, occurred_at FROM transactions WHERE balance IS NOT NULL "
-        "ORDER BY occurred_at DESC LIMIT 1"
+        "ORDER BY occurred_at DESC, id DESC LIMIT 1"
     ).fetchone()
     return dict(row) if row else None
 

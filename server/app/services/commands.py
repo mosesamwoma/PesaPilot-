@@ -379,7 +379,8 @@ def _period_report(ctx: Context, kind: str) -> str:
     return "\n".join(lines)
 
 
-_ADD_RE = re.compile(r"^(?:add|log|paste)\s+(.{20,800})$", re.IGNORECASE | re.DOTALL)
+_ADD_RE = re.compile(r"^(?:add|log|paste)\s+(.{20,1000})$", re.IGNORECASE | re.DOTALL)
+_RAW_SMS_RE = re.compile(r"^\W*(?:(?i:congratulations)\W+)?[A-Z0-9]{10}\s+(?i:confirmed)\b")
 
 
 def _add_sms(ctx: Context, sms: str) -> str:
@@ -404,6 +405,8 @@ def _add_sms(ctx: Context, sms: str) -> str:
                 tx.counterparty, tx.counterparty_phone_masked, tx.category,
             ),
         ).fetchone()
+        if row is not None:
+            budgets.evaluate_alerts(conn, ctx.user_id)
     if row is None:
         return f"ℹ️ Transaction {tx.transaction_id} is already recorded."
     balance_line = f"Balance: {_k(float(tx.balance))}" if tx.balance is not None else "Balance: not shown in this SMS"
@@ -563,7 +566,7 @@ _RULES = [
     (re.compile(r"^(budgets|my budgets|budget status|budget)$"), "budgets"),
     (re.compile(r"^(forecast|predict|projection|prediction)\b"), "forecast"),
     (re.compile(r"^(unusual|anomalies|anomaly|outliers|unusual spending|unusual payments)$"), "anomalies"),
-    (re.compile(r"^(?:(?:my|the|give me|show me|send me) )*(?:last )?(?:weekly|monthly)(?: (?:summary|report|overview|recap))$"), "report"),
+    (re.compile(r"^(?:(?:my|the|give me|show me|send me) )*(?:last )?(?:weekly|monthly)(?: (?:summary|report|overview|recap))?$"), "report"),
     (re.compile(r"^(health|financial health|health score|money score|my finances|financial score)$"), "health"),
     (re.compile(r"^(runway|cash runway|days left|how long will my money last|days of cover)$"), "runway"),
     (re.compile(r"^(recurring|subscriptions|regular payments|my habits|habits|repeat payments)$"), "recurring"),
@@ -574,16 +577,19 @@ _RULES = [
     (re.compile(r"^(summary|report|spending|today|this week|this month|week|month|last \d{1,3} days?)\b"), "summary"),
 ]
 _BUDGET_SET = re.compile(r"^(?:budget set|set budget|budget)\s+([a-z]+)\s+(\d[\d,]*(?:\.\d+)?)(?:\s+(weekly|monthly))?$")
-_BUDGET_REMOVE = re.compile(r"^budget (?:remove|delete)\s+([a-z]+)$")
+_BUDGET_REMOVE = re.compile(r"^(?:budget (?:remove|delete)|(?:remove|delete) budget)\s+([a-z]+)$")
 
 
 def handle_active(ctx: Context, raw_text: str) -> list[str]:
+    stripped = raw_text.strip()
     text = _normalize(raw_text)[:300]
     if not text:
         return [HELP_TEXT]
-    add_match = _ADD_RE.match(raw_text.strip())
+    add_match = _ADD_RE.match(stripped)
     if add_match:
         return [_add_sms(ctx, add_match.group(1).strip())]
+    if len(stripped) <= 1000 and _RAW_SMS_RE.match(stripped):
+        return [_add_sms(ctx, stripped)]
 
     if text in ("confirm delete", "confirm"):
         return [_confirm_delete(ctx)]

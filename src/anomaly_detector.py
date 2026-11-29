@@ -127,17 +127,26 @@ def detect_anomalies(transactions: List[Dict]) -> List[Dict]:
                     if is_outlier != -1:
                         continue
                     row = group.iloc[i]
-                    if float(row["amount"]) < group_median:
+                    amt = float(row["amount"])
+                    if amt < group_median:
                         continue
                     anomaly_score = round(float(-raw_scores[i] * 10), 3)
+                    ratio = (amt / group_median) if group_median > 0 else 0.0
+                    reason = (
+                        f"KES {amt:,.0f} is {ratio:.1f}x your typical KES {group_median:,.0f} in {category}"
+                        if ratio >= 1.5
+                        else f"Unusual timing or amount (KES {amt:,.0f}) for {category}"
+                    )
                     flagged.append({
-                        "transaction_id": row["id"],
-                        "amount": float(row["amount"]),
+                        "tx_uuid": row["id"],
+                        "transaction_id": row.get("transaction_id") or row["id"],
+                        "amount": amt,
                         "recipient": row.get("recipient", "Unknown"),
                         "merchant_category": category,
                         "timestamp": row["timestamp"].isoformat() if pd.notna(row["timestamp"]) else None,
                         "score": anomaly_score,
                         "model": MODEL_NAME,
+                        "reasons": [reason],
                     })
             except Exception as e:
                 logger.error(f"IsolationForest failed for category={category}: {e}")
@@ -147,16 +156,26 @@ def detect_anomalies(transactions: List[Dict]) -> List[Dict]:
                 if z <= MAD_FLAG_THRESHOLD:
                     continue
                 row = group.iloc[i]
-                if float(row["amount"]) < float(group_median):
+                amt = float(row["amount"])
+                if amt < float(group_median):
                     continue
+                med = float(group_median)
+                ratio = (amt / med) if med > 0 else 0.0
+                reason = (
+                    f"KES {amt:,.0f} is {ratio:.1f}x your typical KES {med:,.0f} in {category}"
+                    if ratio >= 1.5
+                    else f"High spend outlier (KES {amt:,.0f}) in {category}"
+                )
                 flagged.append({
-                    "transaction_id": row["id"],
-                    "amount": float(row["amount"]),
+                    "tx_uuid": row["id"],
+                    "transaction_id": row.get("transaction_id") or row["id"],
+                    "amount": amt,
                     "recipient": row.get("recipient", "Unknown"),
                     "merchant_category": category,
                     "timestamp": row["timestamp"].isoformat() if pd.notna(row["timestamp"]) else None,
                     "score": round(float(z), 3),
                     "model": FALLBACK_MODEL_NAME,
+                    "reasons": [reason],
                 })
 
     flagged.sort(key=lambda a: a["score"], reverse=True)

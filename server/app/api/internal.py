@@ -100,7 +100,8 @@ def create_internal_app(settings: InternalSettings | None = None, db: Database |
                 jids = {
                     str(r["id"]): r["wa_jid_enc"]
                     for r in conn.execute(
-                        "SELECT id, wa_jid_enc FROM users WHERE id = ANY(%s)", ([str(r["user_id"]) for r in rows],)
+                        "SELECT id, wa_jid_enc FROM users WHERE id = ANY(%s::uuid[])",
+                        ([str(r["user_id"]) for r in rows],),
                     ).fetchall()
                 }
             for row in rows:

@@ -2,6 +2,7 @@ import base64
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 _PLACEHOLDER_RE = re.compile(r"change[-_ ]?me|changeme|example|password|secret|your[-_ ]|xxxx|todo|^$", re.IGNORECASE)
 
@@ -178,6 +179,18 @@ def _base_url() -> str:
     return url
 
 
+def _default_web_dir() -> str:
+    configured = _env("PP_WEB_DIR")
+    if configured:
+        return configured
+    if os.path.isdir("/app/web_dist"):
+        return "/app/web_dist"
+    local_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    if local_dist.is_dir():
+        return str(local_dist)
+    return "/app/web_dist"
+
+
 def load_public() -> PublicSettings:
     hosts = tuple(h.strip().lower() for h in _required_plain("PP_ALLOWED_HOSTS").split(",") if h.strip())
     if not hosts or any(not _HOST_RE.fullmatch(h) for h in hosts):
@@ -189,7 +202,7 @@ def load_public() -> PublicSettings:
         limits=_limits(),
         rate_per_minute=_int("PP_RATE_PER_MINUTE", 120, 10, 10_000),
         exchange_per_minute=_int("PP_EXCHANGE_PER_MINUTE", 20, 1, 1000),
-        web_dir=_env("PP_WEB_DIR", "/app/web_dist"),
+        web_dir=_default_web_dir(),
     )
 
 

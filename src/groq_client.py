@@ -105,9 +105,12 @@ class GroqClient:
     def __init__(self):
         api_key = (os.getenv('GROQ_API_KEY') or '').strip()
         if is_placeholder(api_key):
-            raise ValueError("GROQ_API_KEY must be set to your real key (console.groq.com -> API Keys)")
-        self.client = Groq(api_key=api_key)
-        self.available = True
+            self.client = None
+            self.available = False
+            logger.info("GROQ_API_KEY is not configured; AI features are disabled")
+        else:
+            self.client = Groq(api_key=api_key)
+            self.available = True
 
         self.model_fast = os.getenv('LLM_MODEL_FAST', 'openai/gpt-oss-20b')
         self.model_smart = os.getenv('LLM_MODEL_SMART', 'openai/gpt-oss-120b')
@@ -124,6 +127,8 @@ class GroqClient:
 
     def _chat(self, system: str, user: str, model: Optional[str] = None, timeout: Optional[int] = None,
               max_tokens: Optional[int] = None) -> str:
+        if not self.available or self.client is None:
+            return ""
         resolved_model = model or self.model_fast
         resolved_timeout = timeout if timeout is not None else self.timeout
         try:
@@ -184,7 +189,7 @@ class GroqClient:
                 f"- Today is {today}. If the question names or implies a time range "
                 '("last month", "this year", "in August", "August 2025", "last 7 days", '
                 "\"Q1\", an explicit date range, etc.), resolve it yourself into a concrete "
-                "WHERE clause on the timestamp column using real calendar dates computed from "
+                "WHERE clause on the occurred_at column (comparing in Africa/Nairobi time) using real calendar dates computed from "
                 "today — never guess or default to a year from your training data. A bare month "
                 "name with no year means the most recent occurrence of that month (this year if "
                 "it hasn't happened yet, otherwise last year). If the question gives no time "

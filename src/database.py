@@ -1,39 +1,78 @@
-import os
 import logging
+import os
 import re
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from datetime import datetime, timedelta, date
-from typing import Any, List, Dict, Optional
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-import psycopg2
-import psycopg2.extensions
-from psycopg2 import pool as pg_pool
-from psycopg2.extras import execute_values, RealDictCursor
 from dotenv import load_dotenv
 
-from src.constants import SPENDING_TYPES
+from src.constants import INCOME_TYPES, SPENDING_TYPES
 from src.frames import build_frame
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
-from src.timeutil import now_nairobi, since_nairobi, today_nairobi
+from src.timeutil import NAIROBI, now_nairobi, since_nairobi, today_nairobi
+
+try:
+    import psycopg2
+    import psycopg2.extensions
+    from psycopg2 import pool as pg_pool
+    from psycopg2.extras import RealDictCursor
+
+    _DEC2FLOAT = psycopg2.extensions.new_type(
+        psycopg2.extensions.DECIMAL.values,
+        'DEC2FLOAT',
+        lambda value, curs: float(value) if value is not None else None,
+    )
+    psycopg2.extensions.register_type(_DEC2FLOAT)
+    _HAS_PSYCOPG2 = True
+except ImportError:
+    psycopg2 = None  # type: ignore[assignment]
+    pg_pool = None  # type: ignore[assignment]
+    RealDictCursor = None  # type: ignore[assignment]
+    _HAS_PSYCOPG2 = False
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    _HAS_PSYCOPG3 = True
+except ImportError:
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+    ConnectionPool = None  # type: ignore[assignment]
+    _HAS_PSYCOPG3 = False
 
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-_DEC2FLOAT = psycopg2.extensions.new_type(
-    psycopg2.extensions.DECIMAL.values, 'DEC2FLOAT',
-    lambda value, curs: float(value) if value is not None else None,
-)
-psycopg2.extensions.register_type(_DEC2FLOAT)
-
-_MAX_SCORE = 999.999
 _QUERY_ROW_LIMIT = 500
 _QUERY_TIMEOUT_MS = 10000
+_VALID_TYPES = frozenset(SPENDING_TYPES) | frozenset(INCOME_TYPES)
+_TX_ID_RE = re.compile(r'^[A-Z0-9]{10}$')
+
+_TX_SELECT = """
+    id,
+    user_id,
+    transaction_id,
+    amount::float8 AS amount,
+    balance::float8 AS balance,
+    fee::float8 AS transaction_cost,
+    type,
+    counterparty AS recipient,
+    category AS merchant_category,
+    counterparty_phone_masked AS phone,
+    (occurred_at AT TIME ZONE 'Africa/Nairobi') AS timestamp,
+    occurred_at,
+    created_at
+"""
 
 
-def _serialize_value(v):
+def _serialize_value(v: Any) -> Any:
     if isinstance(v, Decimal):
         return float(v)
     if isinstance(v, (datetime, date)):
@@ -47,13 +86,44 @@ def _serialize_row(row: dict) -> dict:
     return {k: _serialize_value(v) for k, v in row.items()}
 
 
-def _clamp_score(score):
-    if score is None:
+def _aware_nairobi(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=NAIROBI)
+    return dt.astimezone(NAIROBI)
+
+
+def _coerce_occurred_at(raw: Any) -> Optional[datetime]:
+    if raw is None or (isinstance(raw, float) and pd.isna(raw)):
         return None
-    try:
-        return max(-_MAX_SCORE, min(_MAX_SCORE, float(score)))
-    except (TypeError, ValueError):
+    if isinstance(raw, pd.Timestamp):
+        if pd.isna(raw):
+            return None
+        dt = raw.to_pydatetime()
+        return _aware_nairobi(dt)
+    if isinstance(raw, datetime):
+        return _aware_nairobi(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            return _aware_nairobi(datetime.fromisoformat(text))
+        except ValueError:
+            parsed = pd.to_datetime(text, errors='coerce')
+            if pd.notna(parsed):
+                return _aware_nairobi(parsed.to_pydatetime())
+    return None
+
+
+def _mask_phone(raw: Any) -> Optional[str]:
+    if raw is None or (isinstance(raw, float) and pd.isna(raw)):
         return None
+    phone = str(raw).strip()
+    if not phone or phone.lower() in ('none', 'nan', 'null'):
+        return None
+    if '*' in phone or len(phone) < 8:
+        return phone[:20]
+    return (phone[:4] + '***' + phone[-3:])[:20]
 
 
 def _running_in_docker() -> bool:
@@ -76,50 +146,72 @@ def _detect_postgres_host() -> str:
         logger.warning(
             "host.docker.internal did not resolve; falling back to 172.17.0.1 "
             "(Docker's default bridge gateway). If Postgres still isn't reachable, "
-            "set POSTGRES_HOST explicitly."
+            "set PP_DB_HOST or POSTGRES_HOST explicitly."
         )
         return '172.17.0.1'
     return '127.0.0.1'
 
 
+def _valid_secret(name: str) -> Optional[str]:
+    val = (os.getenv(name) or '').strip()
+    if not val or is_placeholder(val):
+        return None
+    return val
+
+
 def _pg_connection_kwargs() -> Dict[str, Any]:
-    user = os.getenv('POSTGRES_USER')
-    password = os.getenv('POSTGRES_PASSWORD')
-    db = os.getenv('POSTGRES_DB')
-    missing = [name for name, val in (
-        ('POSTGRES_USER', user), ('POSTGRES_PASSWORD', password), ('POSTGRES_DB', db)
-    ) if not val]
-    if missing:
-        raise ValueError(
-            f"Missing required env var(s): {', '.join(missing)}. "
-            "Set POSTGRES_USER, POSTGRES_PASSWORD, and POSTGRES_DB in your .env "
-            "(POSTGRES_HOST and POSTGRES_PORT are optional, defaulting to "
-            "auto-detection and 5432)."
-        )
-
-    assert user is not None and password is not None and db is not None
-    if is_placeholder(password):
-        raise ValueError(
-            "POSTGRES_PASSWORD is empty or still a placeholder. Generate a real one with "
-            "scripts/generate_secrets.sh and apply it with scripts/setup_db.sh."
-        )
-
-    host_setting = os.getenv('POSTGRES_HOST', 'auto').strip()
+    """Resolve PostgreSQL connection settings supporting both PP_* and POSTGRES_* env vars."""
+    host_setting = (os.getenv('PP_DB_HOST') or os.getenv('POSTGRES_HOST') or 'auto').strip()
     if host_setting.lower() == 'auto' or not host_setting:
         host = _detect_postgres_host()
-        logger.info(f"POSTGRES_HOST=auto -> detected '{host}'")
+    elif host_setting == 'db' and not _running_in_docker() and not _resolves('db'):
+        host = '127.0.0.1'
     else:
         host = host_setting
+
+    port = (os.getenv('PP_DB_PORT') or os.getenv('POSTGRES_PORT') or '5432').strip()
+    dbname = (os.getenv('PP_DB_NAME') or os.getenv('POSTGRES_DB') or 'pesapilot-_db').strip()
+    sslmode = (os.getenv('PP_DB_SSLMODE') or os.getenv('POSTGRES_SSLMODE') or '').strip()
+
+    role_override = (os.getenv('PP_DB_ROLE') or '').strip()
+    worker_pw = _valid_secret('PP_WORKER_DB_PASSWORD')
+    api_pw = _valid_secret('PP_API_DB_PASSWORD')
+    pg_user = (os.getenv('POSTGRES_USER') or '').strip()
+    pg_pw = _valid_secret('POSTGRES_PASSWORD')
+    super_pw = _valid_secret('PP_DB_SUPERUSER_PASSWORD')
+
+    user: Optional[str] = None
+    password: Optional[str] = None
+    if role_override == 'pp_api' and api_pw:
+        user, password = 'pp_api', api_pw
+    elif role_override == 'pp_worker' and worker_pw:
+        user, password = 'pp_worker', worker_pw
+    elif role_override and pg_pw:
+        user, password = role_override, pg_pw
+    elif worker_pw:
+        user, password = 'pp_worker', worker_pw
+    elif api_pw:
+        user, password = 'pp_api', api_pw
+    elif pg_user and pg_pw:
+        user, password = pg_user, pg_pw
+    elif super_pw:
+        user, password = (os.getenv('PP_DB_SUPERUSER') or 'postgres').strip(), super_pw
+
+    if not user or not password or not dbname:
+        raise ValueError(
+            "Missing database credentials. Set PP_WORKER_DB_PASSWORD / PP_DB_NAME "
+            "(via scripts/gen-secrets.sh) or POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB in .env."
+        )
 
     kwargs: Dict[str, Any] = {
         'user': user,
         'password': password,
-        'dbname': db,
+        'dbname': dbname,
         'host': host,
-        'port': os.getenv('POSTGRES_PORT', '5432'),
+        'port': port,
         'connect_timeout': 10,
+        'options': '-c search_path=app,pg_catalog,public',
     }
-    sslmode = (os.getenv('POSTGRES_SSLMODE') or '').strip()
     if sslmode:
         kwargs['sslmode'] = sslmode
     return kwargs
@@ -166,169 +258,331 @@ def _summarize(df: pd.DataFrame, fallback_balance: float) -> Dict:
     }
 
 
+def _period_bounds_nairobi(period: str, now: Optional[datetime] = None) -> tuple[datetime, datetime]:
+    local = (now or datetime.now(timezone.utc)).astimezone(NAIROBI)
+    day_start = datetime(local.year, local.month, local.day, tzinfo=NAIROBI)
+    if period == 'weekly':
+        start = day_start - timedelta(days=day_start.weekday())
+        return start, start + timedelta(days=7)
+    start = datetime(local.year, local.month, 1, tzinfo=NAIROBI)
+    year, month = (start.year + 1, 1) if start.month == 12 else (start.year, start.month + 1)
+    return start, datetime(year, month, 1, tzinfo=NAIROBI)
+
+
 class PostgresDB:
-    def __init__(self):
+    """PostgreSQL adapter aligned with the multi-user `app` schema and RLS."""
+
+    def __init__(self, user_id: Optional[str] = None):
+        if not _HAS_PSYCOPG2 and not _HAS_PSYCOPG3:
+            raise ImportError("Neither psycopg2 nor psycopg is installed")
+        self.user_id: Optional[str] = str(uuid.UUID(str(user_id))) if user_id else None
         conn_kwargs = _pg_connection_kwargs()
+        self._db_user = conn_kwargs['user']
         try:
-            self._pool = pg_pool.ThreadedConnectionPool(1, 10, **conn_kwargs)
+            if _HAS_PSYCOPG2:
+                self._backend = 'psycopg2'
+                self._pool = pg_pool.ThreadedConnectionPool(1, 10, **conn_kwargs)
+            else:
+                self._backend = 'psycopg3'
+                conninfo = psycopg.conninfo.make_conninfo(**conn_kwargs)
+                self._pool = ConnectionPool(
+                    conninfo=conninfo,
+                    min_size=1,
+                    max_size=10,
+                    kwargs={'row_factory': dict_row, 'autocommit': False},
+                    open=True,
+                    timeout=10,
+                )
         except Exception as e:
             raise ValueError(f"Could not connect to Postgres: {e}") from e
-        logger.info("Postgres connection pool initialized")
+        logger.info("Postgres connection pool initialized (%s, role=%s)", self._backend, self._db_user)
+
+    def set_user(self, user_id: Optional[str]) -> None:
+        self.user_id = str(uuid.UUID(str(user_id))) if user_id else None
+
+    def get_user(self) -> Optional[str]:
+        return self.user_id
 
     def close(self) -> None:
         try:
-            self._pool.closeall()
+            if self._backend == 'psycopg2':
+                self._pool.closeall()
+            else:
+                self._pool.close()
             logger.info("Postgres connection pool closed")
         except Exception as e:
             logger.error(f"Error closing connection pool: {e}")
 
-    def _fetch_all(self, sql: str, params: Optional[tuple] = None, readonly: bool = False) -> List[Dict]:
-        conn = self._pool.getconn()
+    def _borrow(self):
+        return self._pool.getconn()
+
+    def _give_back(self, conn) -> None:
+        self._pool.putconn(conn)
+
+    def _apply_context(self, cur, user_id: Optional[str], readonly: bool = False,
+                       enforce_rls_role: bool = False) -> None:
+        if readonly:
+            cur.execute(f"SET LOCAL statement_timeout = {_QUERY_TIMEOUT_MS}")
+        if enforce_rls_role and self._db_user not in ('pp_api', 'pp_worker'):
+            cur.execute("SET LOCAL ROLE pp_api")
+        if user_id:
+            cur.execute("SELECT set_config('app.user_id', %s, true)", (user_id,))
+
+    def _fetch_all(self, sql: str, params: Optional[tuple] = None, readonly: bool = False,
+                   user_id: Optional[str] = None, enforce_rls_role: bool = False) -> List[Dict]:
+        uid = str(uuid.UUID(str(user_id))) if user_id else self.user_id
+        conn = self._borrow()
         try:
-            if readonly:
-                conn.readonly = True
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if self._backend == 'psycopg2':
                 if readonly:
-                    cur.execute(f"SET LOCAL statement_timeout = {_QUERY_TIMEOUT_MS}")
-                cur.execute(sql, params)
-                rows = cur.fetchall()
+                    conn.readonly = True
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    self._apply_context(cur, uid, readonly=readonly, enforce_rls_role=enforce_rls_role)
+                    cur.execute(sql, params)
+                    rows = cur.fetchall()
+            else:
+                with conn.cursor() as cur:
+                    if readonly:
+                        cur.execute("SET TRANSACTION READ ONLY")
+                    self._apply_context(cur, uid, readonly=readonly, enforce_rls_role=enforce_rls_role)
+                    cur.execute(sql, params)
+                    rows = cur.fetchall()
             conn.commit()
             return [_serialize_row(dict(r)) for r in rows]
         except Exception:
             conn.rollback()
             raise
         finally:
-            if readonly:
+            if self._backend == 'psycopg2' and readonly:
                 conn.readonly = False
-            self._pool.putconn(conn)
+            self._give_back(conn)
 
-    def _fetch_one(self, sql: str, params: Optional[tuple] = None) -> Optional[Dict]:
-        conn = self._pool.getconn()
+    def _fetch_one(self, sql: str, params: Optional[tuple] = None,
+                   user_id: Optional[str] = None) -> Optional[Dict]:
+        uid = str(uuid.UUID(str(user_id))) if user_id else self.user_id
+        conn = self._borrow()
         try:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(sql, params)
-                row = cur.fetchone()
+            if self._backend == 'psycopg2':
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    self._apply_context(cur, uid)
+                    cur.execute(sql, params)
+                    row = cur.fetchone()
+            else:
+                with conn.cursor() as cur:
+                    self._apply_context(cur, uid)
+                    cur.execute(sql, params)
+                    row = cur.fetchone()
             conn.commit()
             return _serialize_row(dict(row)) if row else None
         except Exception:
             conn.rollback()
             raise
         finally:
-            self._pool.putconn(conn)
+            self._give_back(conn)
 
-    def _execute(self, sql: str, params: Optional[tuple] = None) -> None:
-        conn = self._pool.getconn()
+    def _execute(self, sql: str, params: Optional[tuple] = None, user_id: Optional[str] = None) -> int:
+        uid = str(uuid.UUID(str(user_id))) if user_id else self.user_id
+        conn = self._borrow()
         try:
             with conn.cursor() as cur:
+                self._apply_context(cur, uid)
                 cur.execute(sql, params)
+                count = cur.rowcount
             conn.commit()
+            return int(count or 0)
         except Exception:
             conn.rollback()
             raise
         finally:
-            self._pool.putconn(conn)
+            self._give_back(conn)
 
-    def _execute_values(self, sql: str, values: list) -> None:
-        conn = self._pool.getconn()
+    def ping(self) -> bool:
+        try:
+            row = self._fetch_one("SELECT 1 AS ok")
+            return bool(row and row.get('ok') == 1)
+        except Exception as e:
+            logger.error(f"Database ping failed: {e}")
+            return False
+
+    def list_users(self) -> List[Dict]:
+        """List users and their per-user transaction counts (requires pp_worker/owner/superuser)."""
+        try:
+            users = self._fetch_all(
+                "SELECT id, wa_jid_enc, status, weekly_summary, created_at, last_seen_at "
+                "FROM users ORDER BY created_at ASC",
+                user_id=None,
+            )
+        except Exception as e:
+            logger.error(f"list_users failed: {e}")
+            return []
+        for u in users:
+            uid = u['id']
+            try:
+                cnt = self._fetch_one("SELECT count(*) AS n FROM transactions", user_id=uid)
+                u['transactions'] = int(cnt['n']) if cnt else 0
+            except Exception:
+                u['transactions'] = 0
+        return users
+
+    def ensure_local_user(self, label: str = 'local-dashboard') -> str:
+        """Find or create an active local test user safely under an advisory lock."""
+        conn = self._borrow()
         try:
             with conn.cursor() as cur:
-                execute_values(cur, sql, values)
+                cur.execute("SELECT pg_advisory_xact_lock(7002)")
+                cur.execute("SELECT id FROM users WHERE wa_jid_enc = %s ORDER BY created_at ASC LIMIT 1", (label,))
+                row = cur.fetchone()
+                if row:
+                    uid = row['id'] if isinstance(row, dict) else row[0]
+                    conn.commit()
+                    return str(uid)
+                cur.execute(
+                    "INSERT INTO users (wa_jid_enc, status, consent_version, consent_at) "
+                    "VALUES (%s, 'active', 'local-dev', now()) RETURNING id",
+                    (label,),
+                )
+                row = cur.fetchone()
+                uid = row['id'] if isinstance(row, dict) else row[0]
             conn.commit()
+            return str(uid)
         except Exception:
             conn.rollback()
             raise
         finally:
-            self._pool.putconn(conn)
+            self._give_back(conn)
 
-    def insert_transactions(self, df: pd.DataFrame, batch_size: int = 100, overwrite: bool = True) -> int:
+    def delete_user_data(self) -> bool:
+        if not self.user_id:
+            return False
+        try:
+            row = self._fetch_one("SELECT delete_current_user() AS ok", user_id=self.user_id)
+            ok = bool(row and row.get('ok'))
+            if ok:
+                self.user_id = None
+            return ok
+        except Exception as e:
+            logger.error(f"delete_user_data failed: {e}")
+            return False
+
+    def _active_user_id(self) -> Optional[str]:
+        return self.user_id
+
+    def insert_transactions(self, df: pd.DataFrame, batch_size: int = 200, overwrite: bool = True) -> int:
         if df.empty:
             return 0
-        local_user = self._fetch_one(
-            "SELECT id FROM users WHERE wa_jid_enc = 'local-dashboard' LIMIT 1"
-        )
-        if local_user is None:
-            local_user = self._fetch_one(
-                "INSERT INTO users (wa_jid_enc, status) "
-                "VALUES ('local-dashboard', 'active') "
-                "ON CONFLICT DO NOTHING RETURNING id"
-            )
-        if local_user is None:
-            local_user = self._fetch_one(
-                "SELECT id FROM users WHERE wa_jid_enc = 'local-dashboard' LIMIT 1"
-            )
-        if local_user is None:
-            raise RuntimeError("Could not create or find the local dashboard user")
-        user_id = str(local_user['id'])
+        user_id = self.user_id or self.ensure_local_user()
+        self.user_id = user_id
 
         records = df.astype(object).where(pd.notnull(df), None).to_dict(orient='records')
-        valid_records = []
+        prepared: list[tuple] = []
         for rec in records:
-            for k, v in rec.items():
-                if isinstance(v, float) and pd.isna(v):
-                    rec[k] = None
-                elif hasattr(v, 'isoformat'):
-                    rec[k] = v.isoformat()
-            tx_id = rec.get('transaction_id')
-            if tx_id is None or str(tx_id).strip() == '':
-                body_preview = str(rec.get('body') or '(no body)')[:80]
-                logger.warning(f"Skipping transaction with no ID: {body_preview}")
+            tx_id = str(rec.get('transaction_id') or '').strip().upper()
+            if not _TX_ID_RE.fullmatch(tx_id):
                 continue
-            rec['transaction_id'] = str(tx_id).strip()
-            valid_records.append(rec)
+            occurred_at = _coerce_occurred_at(
+                rec.get('occurred_at') or rec.get('timestamp') or rec.get('readable_date') or rec.get('raw_date')
+            )
+            if occurred_at is None:
+                continue
+            tx_type = str(rec.get('type') or 'debit').strip().lower()
+            if tx_type not in _VALID_TYPES:
+                tx_type = 'debit'
+            try:
+                amount = round(float(rec['amount']), 2)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if amount <= 0:
+                continue
+            balance = None
+            if rec.get('balance') is not None:
+                try:
+                    b_val = round(float(rec['balance']), 2)
+                    if b_val >= 0:
+                        balance = b_val
+                except (TypeError, ValueError):
+                    balance = None
+            try:
+                fee = max(0.0, round(float(rec.get('transaction_cost') if rec.get('transaction_cost') is not None else (rec.get('fee') or 0)), 2))
+            except (TypeError, ValueError):
+                fee = 0.0
+            counterparty = str(rec.get('recipient') or rec.get('counterparty') or 'Unknown').strip()[:120] or 'Unknown'
+            phone = _mask_phone(rec.get('phone') or rec.get('counterparty_phone_masked'))
+            raw_cat = str(rec.get('merchant_category') or rec.get('category') or 'other').lower()
+            category = re.sub(r'[^a-z]', '', raw_cat)[:20]
+            if len(category) < 3:
+                category = 'other'
+            prepared.append((user_id, tx_id, occurred_at, tx_type, amount, balance, fee, counterparty, phone, category))
 
-        if not valid_records:
+        if not prepared:
             return 0
 
-        columns = ['user_id', 'transaction_id', 'occurred_at', 'type', 'amount', 'balance',
-                   'fee', 'counterparty', 'counterparty_phone_masked', 'category']
-        update_cols = [c for c in columns if c not in ('user_id', 'transaction_id')]
+        deduped: dict[str, tuple] = {}
+        for item in prepared:
+            prev = deduped.get(item[1])
+            if prev is None or (prev[5] is None and item[5] is not None):
+                deduped[item[1]] = item
+        rows_to_write = list(deduped.values())
+
         conflict = (
-            f"DO UPDATE SET {', '.join(f'{c} = EXCLUDED.{c}' for c in update_cols)}"
-            if overwrite else "DO NOTHING"
+            "DO UPDATE SET occurred_at = EXCLUDED.occurred_at, type = EXCLUDED.type, amount = EXCLUDED.amount, "
+            "balance = COALESCE(EXCLUDED.balance, transactions.balance), fee = EXCLUDED.fee, "
+            "counterparty = EXCLUDED.counterparty, counterparty_phone_masked = EXCLUDED.counterparty_phone_masked, "
+            "category = EXCLUDED.category"
+            if overwrite
+            else "DO UPDATE SET balance = EXCLUDED.balance WHERE transactions.balance IS NULL AND EXCLUDED.balance IS NOT NULL"
         )
         sql = f"""
-            INSERT INTO transactions ({', '.join(columns)})
-            VALUES %s
+            INSERT INTO transactions (
+                user_id, transaction_id, occurred_at, type, amount, balance,
+                fee, counterparty, counterparty_phone_masked, category
+            )
+            SELECT t.uid, t.tid, t.ts, t.typ, t.amt, t.bal, t.fee, t.cp, t.ph, t.cat
+            FROM unnest(
+                %s::uuid[], %s::text[], %s::timestamptz[], %s::text[], %s::numeric[],
+                %s::numeric[], %s::numeric[], %s::text[], %s::text[], %s::text[]
+            ) AS t(uid, tid, ts, typ, amt, bal, fee, cp, ph, cat)
             ON CONFLICT (user_id, transaction_id) {conflict}
         """
 
         inserted = 0
-        for i in range(0, len(valid_records), batch_size):
-            batch = valid_records[i:i + batch_size]
-            values = [
-                (
-                    user_id,
-                    rec.get('transaction_id'),
-                    rec.get('timestamp') or rec.get('readable_date') or rec.get('raw_date'),
-                    rec.get('type') or 'debit',
-                    float(rec['amount']) if rec.get('amount') is not None else None,
-                    float(rec['balance']) if rec.get('balance') is not None else None,
-                    float(rec.get('transaction_cost') or 0),
-                    str(rec.get('recipient') or 'Unknown')[:120],
-                    str(rec.get('phone') or '')[:20] or None,
-                    (re.sub(r'[^a-z]', '', str(rec.get('merchant_category') or 'other').lower()) or 'other')[:20],
-                )
-                for rec in batch
-            ]
+        for i in range(0, len(rows_to_write), batch_size):
+            batch = rows_to_write[i:i + batch_size]
+            params = (
+                [r[0] for r in batch],
+                [r[1] for r in batch],
+                [r[2] for r in batch],
+                [r[3] for r in batch],
+                [r[4] for r in batch],
+                [r[5] for r in batch],
+                [r[6] for r in batch],
+                [r[7] for r in batch],
+                [r[8] for r in batch],
+                [r[9] for r in batch],
+            )
             try:
-                self._execute_values(sql, values)
+                self._execute(sql, params, user_id=user_id)
                 inserted += len(batch)
-                logger.info(f"Inserted batch {i // batch_size + 1}, total: {inserted}")
             except Exception as e:
                 logger.error(f"Batch insert failed, retrying rows individually: {e}")
-                for row in values:
+                for r in batch:
                     try:
-                        self._execute_values(sql, [row])
+                        self._execute(
+                            sql,
+                            ([r[0]], [r[1]], [r[2]], [r[3]], [r[4]], [r[5]], [r[6]], [r[7]], [r[8]], [r[9]]),
+                            user_id=user_id,
+                        )
                         inserted += 1
                     except Exception as row_err:
-                        logger.error(f"Skipping bad row {row[0]!r}: {row_err}")
+                        logger.error(f"Skipping bad row {r[1]!r}: {row_err}")
         return inserted
 
     def transaction_exists(self, transaction_id: str) -> bool:
+        if not self.user_id:
+            return False
         try:
             row = self._fetch_one(
-                "SELECT 1 AS found FROM transactions WHERE transaction_id = %s",
-                (transaction_id,),
+                "SELECT 1 AS found FROM transactions WHERE user_id = %s::uuid AND transaction_id = %s",
+                (self.user_id, transaction_id),
             )
             return row is not None
         except Exception as e:
@@ -336,13 +590,13 @@ class PostgresDB:
             return False
 
     def execute_query(self, sql: str, strict: bool = False) -> List[Dict]:
-        if not is_safe_select_sql(sql):
-            logger.warning(f"execute_query rejected unsafe SQL: {(sql or '')[:100]!r}")
+        if not self.user_id or not is_safe_select_sql(sql):
+            logger.warning(f"execute_query rejected SQL (user={bool(self.user_id)}): {(sql or '')[:100]!r}")
             return []
         cleaned = sql.strip().rstrip(';').strip()
         wrapped = f"SELECT * FROM ({cleaned}) AS _llm_query LIMIT {_QUERY_ROW_LIMIT}"
         try:
-            return self._fetch_all(wrapped, readonly=True)
+            return self._fetch_all(wrapped, readonly=True, enforce_rls_role=True)
         except Exception as e:
             logger.error(f"Query failed: {e}")
             if strict:
@@ -350,21 +604,32 @@ class PostgresDB:
             return []
 
     def get_transactions(self, days: Optional[int] = 30, limit: Optional[int] = 1000) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
         since = since_nairobi(days)
         try:
             if since is None:
+                if limit is None:
+                    return self._fetch_all(
+                        f"SELECT {_TX_SELECT} FROM transactions WHERE user_id = %s::uuid ORDER BY occurred_at DESC, id DESC",
+                        (uid,),
+                    )
                 return self._fetch_all(
-                    "SELECT * FROM transactions ORDER BY timestamp DESC LIMIT %s",
-                    (limit,),
+                    f"SELECT {_TX_SELECT} FROM transactions WHERE user_id = %s::uuid ORDER BY occurred_at DESC, id DESC LIMIT %s",
+                    (uid, limit),
+                )
+            since_aware = _aware_nairobi(since)
+            if limit is None:
+                return self._fetch_all(
+                    f"SELECT {_TX_SELECT} FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s "
+                    "ORDER BY occurred_at DESC, id DESC",
+                    (uid, since_aware),
                 )
             return self._fetch_all(
-                """
-                SELECT * FROM transactions
-                WHERE timestamp >= %s
-                ORDER BY timestamp DESC
-                LIMIT %s
-                """,
-                (since, limit),
+                f"SELECT {_TX_SELECT} FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s "
+                "ORDER BY occurred_at DESC, id DESC LIMIT %s",
+                (uid, since_aware, limit),
             )
         except Exception as e:
             logger.error(f"get_transactions failed: {e}")
@@ -372,23 +637,30 @@ class PostgresDB:
 
     def get_transactions_range(self, date_from: Optional[str] = None,
                                date_to: Optional[str] = None, limit: int = 20000) -> List[Dict]:
-        conditions = []
-        params: list = []
+        uid = self._active_user_id()
+        if not uid:
+            return []
+        conditions = ["user_id = %s::uuid"]
+        params: list[Any] = [uid]
         if date_from:
-            conditions.append("timestamp >= %s")
-            params.append(date_from)
+            try:
+                start_dt = datetime.strptime(date_from[:10], '%Y-%m-%d').replace(tzinfo=NAIROBI)
+                conditions.append("occurred_at >= %s")
+                params.append(start_dt)
+            except ValueError:
+                logger.warning(f"Ignoring invalid date_from: {date_from!r}")
         if date_to:
             try:
-                upper = (datetime.strptime(date_to, '%Y-%m-%d') + timedelta(days=1)).isoformat()
-                conditions.append("timestamp < %s")
+                upper = (datetime.strptime(date_to[:10], '%Y-%m-%d') + timedelta(days=1)).replace(tzinfo=NAIROBI)
+                conditions.append("occurred_at < %s")
                 params.append(upper)
             except ValueError:
                 logger.warning(f"Ignoring invalid date_to: {date_to!r}")
-        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         sql = f"""
-            SELECT * FROM transactions
-            {where_clause}
-            ORDER BY timestamp ASC
+            SELECT {_TX_SELECT}
+            FROM transactions
+            WHERE {' AND '.join(conditions)}
+            ORDER BY occurred_at ASC, id ASC
             LIMIT %s
         """
         params.append(limit)
@@ -407,10 +679,15 @@ class PostgresDB:
         return build_frame(rows)
 
     def _get_latest_balance(self) -> float:
+        uid = self._active_user_id()
+        if not uid:
+            return 0.0
         try:
             row = self._fetch_one(
-                "SELECT balance FROM transactions WHERE balance IS NOT NULL "
-                "ORDER BY timestamp DESC LIMIT 1"
+                "SELECT balance::float8 AS balance FROM transactions "
+                "WHERE user_id = %s::uuid AND balance IS NOT NULL "
+                "ORDER BY occurred_at DESC, id DESC LIMIT 1",
+                (uid,),
             )
             if row and row.get('balance') is not None:
                 return float(row['balance'])
@@ -420,16 +697,23 @@ class PostgresDB:
             return 0.0
 
     def _summary_since(self, since: Optional[datetime]) -> Dict:
+        uid = self._active_user_id()
+        if not uid:
+            return _summarize(pd.DataFrame(), 0.0)
         if since is None:
             data = self._fetch_all(
-                "SELECT amount, type, balance, transaction_cost, timestamp FROM transactions "
-                "ORDER BY timestamp DESC"
+                "SELECT amount::float8 AS amount, type, balance::float8 AS balance, "
+                "fee::float8 AS transaction_cost, (occurred_at AT TIME ZONE 'Africa/Nairobi') AS timestamp "
+                "FROM transactions WHERE user_id = %s::uuid ORDER BY occurred_at DESC, id DESC",
+                (uid,),
             )
         else:
             data = self._fetch_all(
-                "SELECT amount, type, balance, transaction_cost, timestamp FROM transactions "
-                "WHERE timestamp >= %s ORDER BY timestamp DESC",
-                (since,),
+                "SELECT amount::float8 AS amount, type, balance::float8 AS balance, "
+                "fee::float8 AS transaction_cost, (occurred_at AT TIME ZONE 'Africa/Nairobi') AS timestamp "
+                "FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s "
+                "ORDER BY occurred_at DESC, id DESC",
+                (uid, _aware_nairobi(since)),
             )
         df = pd.DataFrame(data)
         fallback = self._get_latest_balance() if df.empty or df['balance'].isna().all() else 0.0
@@ -467,13 +751,20 @@ class PostgresDB:
             'biggest_expense': None,
             'busiest_day': None,
         }
+        uid = self._active_user_id()
+        if not uid:
+            return report
         try:
             data = self._fetch_all(
-                "SELECT amount, balance, transaction_cost, type, recipient, merchant_category, timestamp "
-                "FROM transactions WHERE timestamp >= %s AND timestamp < %s ORDER BY timestamp ASC",
+                "SELECT amount::float8 AS amount, balance::float8 AS balance, fee::float8 AS transaction_cost, "
+                "type, counterparty AS recipient, category AS merchant_category, "
+                "(occurred_at AT TIME ZONE 'Africa/Nairobi') AS timestamp "
+                "FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s AND occurred_at < %s "
+                "ORDER BY occurred_at ASC, id ASC",
                 (
-                    datetime(start.year, start.month, start.day),
-                    datetime(end.year, end.month, end.day),
+                    uid,
+                    datetime(start.year, start.month, start.day, tzinfo=NAIROBI),
+                    datetime(end.year, end.month, end.day, tzinfo=NAIROBI),
                 ),
             )
             df = pd.DataFrame(data)
@@ -501,10 +792,12 @@ class PostgresDB:
             debits['merchant_category'] = debits['merchant_category'].fillna('other')
             debits['recipient'] = debits['recipient'].fillna('Unknown')
 
-            by_category = (debits.groupby('merchant_category')
-                           .agg(total_amount=('amount', 'sum'), transaction_count=('amount', 'count'))
-                           .reset_index()
-                           .sort_values('total_amount', ascending=False))
+            by_category = (
+                debits.groupby('merchant_category')
+                .agg(total_amount=('amount', 'sum'), transaction_count=('amount', 'count'))
+                .reset_index()
+                .sort_values('total_amount', ascending=False)
+            )
             report['categories'] = [
                 {
                     'category': str(row['merchant_category']),
@@ -514,11 +807,13 @@ class PostgresDB:
                 for _, row in by_category.iterrows()
             ]
 
-            by_merchant = (debits.groupby('recipient')
-                           .agg(total_amount=('amount', 'sum'), transactions=('amount', 'count'))
-                           .reset_index()
-                           .sort_values('total_amount', ascending=False)
-                           .head(top_n))
+            by_merchant = (
+                debits.groupby('recipient')
+                .agg(total_amount=('amount', 'sum'), transactions=('amount', 'count'))
+                .reset_index()
+                .sort_values('total_amount', ascending=False)
+                .head(top_n)
+            )
             report['merchants'] = [
                 {
                     'recipient': str(row['recipient']),
@@ -551,97 +846,85 @@ class PostgresDB:
             raise
 
     def get_spending_by_category(self, days: Optional[int] = 30) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
         since = since_nairobi(days)
         try:
             if since is None:
-                data = self._fetch_all(
-                    "SELECT merchant_category, amount, transaction_cost, type FROM transactions"
+                return self._fetch_all(
+                    "SELECT category AS merchant_category, sum(amount)::float8 AS total_amount, "
+                    "count(*)::int AS transaction_count, avg(amount)::float8 AS avg_amount, "
+                    "coalesce(sum(fee), 0)::float8 AS total_transaction_cost "
+                    "FROM transactions WHERE user_id = %s::uuid AND type = ANY(%s) "
+                    "GROUP BY category ORDER BY total_amount DESC",
+                    (uid, list(SPENDING_TYPES)),
                 )
-            else:
-                data = self._fetch_all(
-                    "SELECT merchant_category, amount, transaction_cost, type FROM transactions "
-                    "WHERE timestamp >= %s",
-                    (since,),
-                )
-            df = pd.DataFrame(data)
-            if df.empty:
-                return []
-            debits = df[df['type'].isin(SPENDING_TYPES)].copy()
-            if debits.empty:
-                return []
-            debits['merchant_category'] = debits['merchant_category'].fillna('other')
-            debits['transaction_cost'] = debits['transaction_cost'].fillna(0)
-            grouped = (debits.groupby('merchant_category')
-                       .agg(total_amount=('amount', 'sum'),
-                            transaction_count=('amount', 'count'),
-                            avg_amount=('amount', 'mean'),
-                            total_transaction_cost=('transaction_cost', 'sum'))
-                       .reset_index())
-            grouped = grouped.sort_values('total_amount', ascending=False)
-            return grouped.to_dict(orient='records')
+            return self._fetch_all(
+                "SELECT category AS merchant_category, sum(amount)::float8 AS total_amount, "
+                "count(*)::int AS transaction_count, avg(amount)::float8 AS avg_amount, "
+                "coalesce(sum(fee), 0)::float8 AS total_transaction_cost "
+                "FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s AND type = ANY(%s) "
+                "GROUP BY category ORDER BY total_amount DESC",
+                (uid, _aware_nairobi(since), list(SPENDING_TYPES)),
+            )
         except Exception as e:
             logger.error(f"get_spending_by_category failed: {e}")
             return []
 
     def get_daily_trend(self, days: Optional[int] = 30) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
         since = since_nairobi(days)
         try:
             if since is None:
-                data = self._fetch_all(
-                    "SELECT timestamp, amount, type FROM transactions ORDER BY timestamp"
+                rows = self._fetch_all(
+                    "SELECT (occurred_at AT TIME ZONE 'Africa/Nairobi')::date AS date, "
+                    "coalesce(sum(amount) FILTER (WHERE type = ANY(%s)), 0)::float8 AS total_spent, "
+                    "coalesce(sum(amount) FILTER (WHERE type = 'credit'), 0)::float8 AS total_received "
+                    "FROM transactions WHERE user_id = %s::uuid GROUP BY 1 ORDER BY 1",
+                    (list(SPENDING_TYPES), uid),
                 )
             else:
-                data = self._fetch_all(
-                    "SELECT timestamp, amount, type FROM transactions "
-                    "WHERE timestamp >= %s ORDER BY timestamp",
-                    (since,),
+                rows = self._fetch_all(
+                    "SELECT (occurred_at AT TIME ZONE 'Africa/Nairobi')::date AS date, "
+                    "coalesce(sum(amount) FILTER (WHERE type = ANY(%s)), 0)::float8 AS total_spent, "
+                    "coalesce(sum(amount) FILTER (WHERE type = 'credit'), 0)::float8 AS total_received "
+                    "FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s GROUP BY 1 ORDER BY 1",
+                    (list(SPENDING_TYPES), uid, _aware_nairobi(since)),
                 )
-            df = pd.DataFrame(data)
-            if df.empty:
-                return []
-            df['date'] = pd.to_datetime(df['timestamp'], format='ISO8601', errors='coerce').dt.date
-            df = df.dropna(subset=['date'])
-            if df.empty:
-                return []
-            debits = df[df['type'].isin(SPENDING_TYPES)]
-            credits = df[df['type'] == 'credit']
-            daily = (debits.groupby('date')['amount'].sum()
-                     .reset_index().rename(columns={'amount': 'total_spent'}))
-            daily_recv = (credits.groupby('date')['amount'].sum()
-                          .reset_index().rename(columns={'amount': 'total_received'}))
-            merged = pd.merge(daily, daily_recv, on='date', how='outer').fillna(0).sort_values('date')
-            merged['date'] = merged['date'].astype(str)
-            return merged.to_dict(orient='records')
+            return rows
         except Exception as e:
             logger.error(f"get_daily_trend failed: {e}")
             return []
 
     def get_top_merchants(self, days: Optional[int] = 30, limit: Optional[int] = 10) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
         since = since_nairobi(days)
         try:
+            limit_clause = "LIMIT %s" if limit is not None else ""
             if since is None:
-                data = self._fetch_all(
-                    "SELECT recipient, amount FROM transactions WHERE type = ANY(%s)",
-                    (list(SPENDING_TYPES),),
+                params: tuple = (uid, list(SPENDING_TYPES), limit) if limit is not None else (uid, list(SPENDING_TYPES))
+                return self._fetch_all(
+                    f"SELECT counterparty AS recipient, sum(amount)::float8 AS total_amount, count(*)::int AS transactions "
+                    f"FROM transactions WHERE user_id = %s::uuid AND type = ANY(%s) "
+                    f"GROUP BY counterparty ORDER BY total_amount DESC {limit_clause}",
+                    params,
                 )
-            else:
-                data = self._fetch_all(
-                    "SELECT recipient, amount FROM transactions "
-                    "WHERE timestamp >= %s AND type = ANY(%s)",
-                    (since, list(SPENDING_TYPES)),
-                )
-            df = pd.DataFrame(data)
-            if df.empty:
-                return []
-            df['recipient'] = df['recipient'].fillna('Unknown')
-            top = (df.groupby('recipient')['amount']
-                   .agg(['sum', 'count'])
-                   .reset_index()
-                   .rename(columns={'sum': 'total_amount', 'count': 'transactions'})
-                   .sort_values('total_amount', ascending=False))
-            if limit is not None:
-                top = top.head(limit)
-            return top.to_dict(orient='records')
+            params = (
+                (uid, _aware_nairobi(since), list(SPENDING_TYPES), limit)
+                if limit is not None
+                else (uid, _aware_nairobi(since), list(SPENDING_TYPES))
+            )
+            return self._fetch_all(
+                f"SELECT counterparty AS recipient, sum(amount)::float8 AS total_amount, count(*)::int AS transactions "
+                f"FROM transactions WHERE user_id = %s::uuid AND occurred_at >= %s AND type = ANY(%s) "
+                f"GROUP BY counterparty ORDER BY total_amount DESC {limit_clause}",
+                params,
+            )
         except Exception as e:
             logger.error(f"get_top_merchants failed: {e}")
             return []
@@ -666,133 +949,91 @@ class PostgresDB:
             logger.error(f"get_anomalies failed: {e}")
             return []
 
-    def save_spending_baselines(self, baselines: List[Dict]) -> int:
-        if not baselines:
-            return 0
-        sql = """
-            INSERT INTO spending_baselines
-                (merchant_category, mean_amount, std_amount, median_amount, mad_amount, sample_size, computed_at)
-            VALUES %s
-            ON CONFLICT (merchant_category) DO UPDATE SET
-                mean_amount = EXCLUDED.mean_amount,
-                std_amount = EXCLUDED.std_amount,
-                median_amount = EXCLUDED.median_amount,
-                mad_amount = EXCLUDED.mad_amount,
-                sample_size = EXCLUDED.sample_size,
-                computed_at = EXCLUDED.computed_at
-        """
-        now = now_nairobi()
-        try:
-            values = [
-                (
-                    b.get('merchant_category'),
-                    b.get('mean_amount'),
-                    b.get('std_amount'),
-                    b.get('median_amount'),
-                    b.get('mad_amount'),
-                    b.get('sample_size'),
-                    now,
-                )
-                for b in baselines
-            ]
-            self._execute_values(sql, values)
-            return len(values)
-        except Exception as e:
-            logger.error(f"save_spending_baselines failed: {e}")
-            return 0
-
-    def save_anomalies(self, anomalies: List[Dict]) -> int:
-        if not anomalies:
-            return 0
-        sql = """
-            INSERT INTO anomalies (transaction_id, model, score)
-            VALUES %s
-            ON CONFLICT (transaction_id, model) DO UPDATE SET
-                score = EXCLUDED.score
-        """
-        try:
-            unique = {}
-            for a in anomalies:
-                unique[(a['transaction_id'], a.get('model', 'isolation_forest_v1'))] = _clamp_score(a.get('score'))
-            values = [(tx_id, model, score) for (tx_id, model), score in unique.items()]
-            self._execute_values(sql, values)
-            return len(values)
-        except Exception as e:
-            logger.error(f"save_anomalies failed: {e}")
-            return 0
-
-    def get_saved_anomalies(self, days: Optional[int] = 90, limit: Optional[int] = 20) -> List[Dict]:
-        since = since_nairobi(days)
-        try:
-            return self._fetch_all(
-                """
-                SELECT a.id, a.transaction_id AS tx_uuid, t.transaction_id AS transaction_id,
-                       a.model, a.score, a.reviewed, a.created_at,
-                       t.amount, t.recipient, t.merchant_category, t.timestamp, t.body
-                FROM anomalies a
-                JOIN transactions t ON t.id = a.transaction_id
-                WHERE (%s::timestamp IS NULL OR t.timestamp >= %s::timestamp)
-                ORDER BY a.score DESC
-                LIMIT %s
-                """,
-                (since, since, limit),
-            )
-        except Exception as e:
-            logger.error(f"get_saved_anomalies failed: {e}")
-            return []
-
     def upsert_budget(self, category: str, limit_amount: float, period: str = 'monthly',
                       alert_threshold_pct: int = 80) -> Optional[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return None
         sql = """
-            INSERT INTO budgets (category, period, limit_amount, alert_threshold_pct, active, updated_at)
-            VALUES (%s, %s, %s, %s, TRUE, %s)
-            ON CONFLICT (category, period) DO UPDATE SET
+            INSERT INTO budgets (user_id, category, period, limit_amount, alert_pct)
+            VALUES (%s::uuid, %s, %s, %s, %s)
+            ON CONFLICT (user_id, category, period) DO UPDATE SET
                 limit_amount = EXCLUDED.limit_amount,
-                alert_threshold_pct = EXCLUDED.alert_threshold_pct,
-                active = TRUE,
-                updated_at = EXCLUDED.updated_at
-            RETURNING *
+                alert_pct = EXCLUDED.alert_pct
+            RETURNING id, user_id, category, period, limit_amount::float8 AS limit_amount,
+                      alert_pct AS alert_threshold_pct, created_at
         """
         try:
             return self._fetch_one(sql, (
+                uid,
                 category.strip().lower(),
                 period.strip().lower(),
                 limit_amount,
                 alert_threshold_pct,
-                now_nairobi(),
             ))
         except Exception as e:
             logger.error(f"upsert_budget failed: {e}")
             return None
 
     def get_budget_status(self) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
+        week_start, week_end = _period_bounds_nairobi('weekly')
+        month_start, month_end = _period_bounds_nairobi('monthly')
+        sql = """
+            SELECT
+                b.id AS budget_id,
+                b.category,
+                b.period,
+                b.limit_amount::float8 AS limit_amount,
+                b.alert_pct AS alert_threshold_pct,
+                coalesce((
+                    SELECT sum(t.amount)
+                    FROM transactions t
+                    WHERE t.user_id = b.user_id
+                      AND t.category = b.category
+                      AND t.type = ANY(%s)
+                      AND t.occurred_at >= CASE b.period WHEN 'weekly' THEN %s::timestamptz ELSE %s::timestamptz END
+                      AND t.occurred_at < CASE b.period WHEN 'weekly' THEN %s::timestamptz ELSE %s::timestamptz END
+                ), 0)::float8 AS spent_this_period
+            FROM budgets b
+            WHERE b.user_id = %s::uuid
+            ORDER BY b.category, b.period
+        """
         try:
-            return self._fetch_all("SELECT * FROM budget_status ORDER BY category, period")
+            return self._fetch_all(sql, (list(SPENDING_TYPES), week_start, month_start, week_end, month_end, uid))
         except Exception as e:
             logger.error(f"get_budget_status failed: {e}")
             return []
 
     def get_recent_budget_alerts(self, since_days: int = 45) -> List[Dict]:
+        uid = self._active_user_id()
+        if not uid:
+            return []
         since = today_nairobi() - timedelta(days=since_days)
         try:
             return self._fetch_all(
-                "SELECT budget_id, period_start, alert_level FROM budget_alerts WHERE period_start >= %s",
-                (since,),
+                "SELECT budget_id, period_start, level AS alert_level FROM budget_alerts "
+                "WHERE user_id = %s::uuid AND period_start >= %s",
+                (uid, since),
             )
         except Exception as e:
             logger.error(f"get_recent_budget_alerts failed: {e}")
             return []
 
     def record_budget_alert(self, budget_id: str, period_start: str, alert_level: str,
-                            amount_spent: float) -> bool:
+                            amount_spent: float = 0.0) -> bool:
+        uid = self._active_user_id()
+        if not uid:
+            return False
         sql = """
-            INSERT INTO budget_alerts (budget_id, period_start, alert_level, amount_spent)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (budget_id, period_start, alert_level) DO UPDATE SET
-                amount_spent = EXCLUDED.amount_spent
+            INSERT INTO budget_alerts (user_id, budget_id, period_start, level)
+            VALUES (%s::uuid, %s::uuid, %s, %s)
+            ON CONFLICT (budget_id, period_start, level) DO NOTHING
         """
         try:
-            self._execute(sql, (budget_id, period_start, alert_level, amount_spent))
+            self._execute(sql, (uid, budget_id, period_start, alert_level))
             return True
         except Exception as e:
             logger.error(f"record_budget_alert failed: {e}")
@@ -800,44 +1041,260 @@ class PostgresDB:
 
     def get_schema(self) -> str:
         return """
-Table: transactions
+Table: transactions (row-level security scoped to the current user)
 Columns:
   - id (uuid, primary key)
-  - transaction_id (text, unique) - the M-Pesa reference code
-  - amount (decimal) - transaction amount in KES
-  - balance (decimal) - M-Pesa balance after the transaction
-  - transaction_cost (decimal, NOT NULL, default 0) - M-Pesa fee charged on top of the amount; 0 when the SMS stated no fee
-  - type (text) - 'credit' (money in: received, cash deposit, reversal credit), 'payment' (paid or sent to a till, paybill or person), 'withdrawal' (cash withdrawn at an agent), 'airtime' (airtime bought), 'transfer', 'debit' (other money out)
-  - recipient (text) - person, merchant or sender name
-  - merchant_category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, personal (money sent to or received from a person's phone number), other
-  - phone (text) - phone number, may be partly masked with ***
-  - body (text) - original SMS text
-  - timestamp (timestamp) - transaction time in Africa/Nairobi local time, stored without a timezone
-  - readable_date (text)
-  - raw_date (text)
-  - created_at (timestamp)
+  - transaction_id (text) - the M-Pesa reference code
+  - occurred_at (timestamptz) - transaction timestamp (compare in Kenyan time via AT TIME ZONE 'Africa/Nairobi')
+  - type (text) - 'credit' (money in), 'payment', 'withdrawal', 'airtime', 'transfer', 'debit' (money out)
+  - amount (numeric) - transaction amount in KES
+  - balance (numeric) - M-Pesa balance after the transaction (nullable)
+  - fee (numeric) - M-Pesa transaction fee in KES
+  - counterparty (text) - person, merchant or sender name
+  - counterparty_phone_masked (text) - masked phone number (nullable)
+  - category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, personal, other
 
-Spending means type != 'credit'. Income means type = 'credit'. Compare timestamps with
-(NOW() AT TIME ZONE 'Africa/Nairobi') so dates line up with local Kenyan time.
+Spending means type != 'credit'. Income means type = 'credit'. Compare occurred_at in local time:
+(occurred_at AT TIME ZONE 'Africa/Nairobi') vs (NOW() AT TIME ZONE 'Africa/Nairobi').
 
-Table: budgets (id, category, period 'weekly' or 'monthly', limit_amount, alert_threshold_pct, active)
-View: budget_status (budget_id, category, period, limit_amount, alert_threshold_pct, spent_this_period)
-
-Analytics functions (call with SELECT * FROM function_name(...) - all
-parameters are optional and default to full history / no limit):
-  - daily_trend_running(days INT) -> day, total_spent, total_received,
-    cumulative_spent, spend_7day_avg, spend_change_from_prev_day
-  - category_month_trend(months_back INT) -> month, merchant_category,
-    total_amount, category_rank_in_month, prev_month_amount, mom_pct_change
-  - top_merchants_ranked(days INT, limit_count INT) -> recipient,
-    total_amount, transaction_count, merchant_rank, pct_of_total_spend,
-    cumulative_pct
-  - detect_category_anomalies(z_threshold NUMERIC, lookback_days INT) ->
-    id, transaction_id, amount, recipient, merchant_category,
-    tx_timestamp, category_mean, category_stddev, zscore
-  - budget_pace() -> budget_id, category, period, limit_amount,
-    period_start, period_end, spent_so_far, days_elapsed,
-    avg_daily_spend, projected_period_spend, pct_of_limit_used, risk_rank
-  - recipient_gaps(days INT) -> recipient, tx_timestamp, amount,
-    prev_timestamp, days_since_prev
+Table: budgets (row-level security scoped to the current user)
+Columns:
+  - id (uuid, primary key)
+  - category (text)
+  - period (text) - 'weekly' or 'monthly'
+  - limit_amount (numeric)
+  - alert_pct (integer)
 """
+
+
+class LocalFileDB:
+    """In-memory adapter over local XML/CSV data for offline Streamlit testing without PostgreSQL."""
+
+    def __init__(self, rows: Optional[List[Dict]] = None):
+        self._df = build_frame(rows or [])
+        self._budgets: Dict[tuple[str, str], Dict] = {}
+        self._alerts: Dict[tuple[str, str, str], Dict] = {}
+
+    def set_user(self, _user_id: Optional[str]) -> None:
+        return None
+
+    def get_user(self) -> Optional[str]:
+        return 'local-file'
+
+    def close(self) -> None:
+        return None
+
+    def ping(self) -> bool:
+        return True
+
+    def load_rows(self, rows: List[Dict]) -> int:
+        self._df = build_frame(rows)
+        return len(self._df)
+
+    def insert_transactions(self, df: pd.DataFrame, batch_size: int = 200, overwrite: bool = True) -> int:
+        if df.empty:
+            return 0
+        existing = self._df.to_dict(orient='records') if not self._df.empty else []
+        incoming = df.to_dict(orient='records')
+        combined = build_frame(existing + incoming)
+        if 'transaction_id' in combined.columns:
+            combined = combined.drop_duplicates(subset=['transaction_id'], keep='last' if overwrite else 'first')
+        before = len(self._df)
+        self._df = combined.reset_index(drop=True)
+        return max(len(self._df) - before, len(incoming))
+
+    def transaction_exists(self, transaction_id: str) -> bool:
+        if self._df.empty:
+            return False
+        return bool((self._df['transaction_id'] == transaction_id).any())
+
+    def execute_query(self, sql: str, strict: bool = False) -> List[Dict]:
+        return []
+
+    def _filtered(self, days: Optional[int] = None, date_from: Optional[str] = None,
+                  date_to: Optional[str] = None) -> pd.DataFrame:
+        df = self._df
+        if df.empty:
+            return df
+        if date_from:
+            df = df[df['timestamp'] >= pd.Timestamp(date_from[:10])]
+        if date_to:
+            df = df[df['timestamp'] < pd.Timestamp(date_to[:10]) + pd.Timedelta(days=1)]
+        if date_from is None and date_to is None and days is not None:
+            since = pd.Timestamp(since_nairobi(days))
+            df = df[df['timestamp'] >= since]
+        return df
+
+    def get_transactions(self, days: Optional[int] = 30, limit: Optional[int] = 1000) -> List[Dict]:
+        df = self._filtered(days=days).sort_values('timestamp', ascending=False)
+        if limit is not None:
+            df = df.head(limit)
+        return [_serialize_row(r) for r in df.to_dict(orient='records')]
+
+    def get_transactions_range(self, date_from: Optional[str] = None,
+                               date_to: Optional[str] = None, limit: int = 20000) -> List[Dict]:
+        df = self._filtered(date_from=date_from, date_to=date_to).sort_values('timestamp', ascending=True).head(limit)
+        return [_serialize_row(r) for r in df.to_dict(orient='records')]
+
+    def get_frame(self, days: Optional[int] = None, date_from: Optional[str] = None,
+                  date_to: Optional[str] = None, limit: int = 200000) -> pd.DataFrame:
+        if date_from is not None or date_to is not None:
+            return self._filtered(date_from=date_from, date_to=date_to).head(limit).copy()
+        return self._filtered(days=days).head(limit).copy()
+
+    def _latest_balance(self) -> float:
+        if self._df.empty:
+            return 0.0
+        known = self._df.dropna(subset=['balance'])
+        return float(known.iloc[-1]['balance']) if not known.empty else 0.0
+
+    def get_today_summary(self) -> Dict:
+        start = pd.Timestamp(today_nairobi())
+        df = self._df[self._df['timestamp'] >= start].sort_values('timestamp', ascending=False)
+        return _summarize(df, self._latest_balance())
+
+    def get_range_summary(self, days: Optional[int] = 30) -> Dict:
+        df = self._filtered(days=days).sort_values('timestamp', ascending=False)
+        return _summarize(df, self._latest_balance())
+
+    def get_period_report(self, start: date, end: date, top_n: int = 5) -> Dict:
+        df = self._df[(self._df['timestamp'] >= pd.Timestamp(start)) & (self._df['timestamp'] < pd.Timestamp(end))]
+        report: Dict = {
+            'start': start.isoformat(),
+            'end': (end - timedelta(days=1)).isoformat(),
+            'days': (end - start).days,
+            'total_transactions': int(len(df)),
+            'total_spent': 0.0,
+            'total_received': 0.0,
+            'total_fees': 0.0,
+            'debit_count': 0,
+            'credit_count': 0,
+            'closing_balance': None,
+            'categories': [],
+            'merchants': [],
+            'biggest_expense': None,
+            'busiest_day': None,
+        }
+        if df.empty:
+            return report
+        debits = df[df['is_spend']]
+        credits = df[df['is_income']]
+        report['debit_count'] = int(len(debits))
+        report['credit_count'] = int(len(credits))
+        report['total_spent'] = float(debits['amount'].sum()) if not debits.empty else 0.0
+        report['total_received'] = float(credits['amount'].sum()) if not credits.empty else 0.0
+        report['total_fees'] = float(debits['transaction_cost'].sum()) if not debits.empty else 0.0
+        bal = df['balance'].dropna()
+        if not bal.empty:
+            report['closing_balance'] = float(bal.iloc[-1])
+        if not debits.empty:
+            by_cat = debits.groupby('merchant_category').agg(total_amount=('amount', 'sum'), transaction_count=('amount', 'count')).reset_index().sort_values('total_amount', ascending=False)
+            report['categories'] = [{'category': r['merchant_category'], 'total_amount': float(r['total_amount']), 'transaction_count': int(r['transaction_count'])} for _, r in by_cat.iterrows()]
+            by_merch = debits.groupby('recipient').agg(total_amount=('amount', 'sum'), transactions=('amount', 'count')).reset_index().sort_values('total_amount', ascending=False).head(top_n)
+            report['merchants'] = [{'recipient': r['recipient'], 'total_amount': float(r['total_amount']), 'transactions': int(r['transactions'])} for _, r in by_merch.iterrows()]
+            biggest = debits.loc[debits['amount'].idxmax()]
+            report['biggest_expense'] = {'amount': float(biggest['amount']), 'recipient': str(biggest['recipient']), 'timestamp': biggest['timestamp'].isoformat()}
+            per_day = debits.groupby('date')['amount'].sum()
+            top_day = per_day.idxmax()
+            report['busiest_day'] = {'date': top_day.date().isoformat(), 'total_spent': float(per_day.loc[top_day])}
+        return report
+
+    def get_spending_by_category(self, days: Optional[int] = 30) -> List[Dict]:
+        df = self._filtered(days=days)
+        debits = df[df['is_spend']] if not df.empty else df
+        if debits.empty:
+            return []
+        g = (debits.groupby('merchant_category')
+             .agg(total_amount=('amount', 'sum'), transaction_count=('amount', 'count'),
+                  avg_amount=('amount', 'mean'), total_transaction_cost=('transaction_cost', 'sum'))
+             .reset_index().sort_values('total_amount', ascending=False))
+        return g.to_dict(orient='records')
+
+    def get_daily_trend(self, days: Optional[int] = 30) -> List[Dict]:
+        df = self._filtered(days=days)
+        if df.empty:
+            return []
+        debits = df[df['is_spend']].groupby('date')['amount'].sum().rename('total_spent')
+        credits = df[df['is_income']].groupby('date')['amount'].sum().rename('total_received')
+        merged = pd.concat([debits, credits], axis=1).fillna(0.0).sort_index().reset_index()
+        merged['date'] = pd.to_datetime(merged['date']).dt.strftime('%Y-%m-%d')
+        return merged.to_dict(orient='records')
+
+    def get_top_merchants(self, days: Optional[int] = 30, limit: Optional[int] = 10) -> List[Dict]:
+        df = self._filtered(days=days)
+        debits = df[df['is_spend']] if not df.empty else df
+        if debits.empty:
+            return []
+        top = (debits.groupby('recipient')['amount'].agg(['sum', 'count']).reset_index()
+               .rename(columns={'sum': 'total_amount', 'count': 'transactions'})
+               .sort_values('total_amount', ascending=False))
+        if limit is not None:
+            top = top.head(limit)
+        return top.to_dict(orient='records')
+
+    def get_anomalies(self, threshold: float = 2.5, days: Optional[int] = 90) -> List[Dict]:
+        df = self._filtered(days=days)
+        debits = df[df['is_spend']].copy() if not df.empty else df
+        if len(debits) < 2:
+            return []
+        std = debits['amount'].std()
+        if pd.isna(std) or std == 0:
+            return []
+        debits['zscore'] = (debits['amount'] - debits['amount'].mean()) / std
+        flagged = debits[debits['zscore'].abs() > threshold]
+        return [_serialize_row(r) for r in flagged[['transaction_id', 'amount', 'recipient', 'timestamp', 'zscore']].to_dict(orient='records')]
+
+    def upsert_budget(self, category: str, limit_amount: float, period: str = 'monthly',
+                      alert_threshold_pct: int = 80) -> Optional[Dict]:
+        key = (category.strip().lower(), period.strip().lower())
+        existing = self._budgets.get(key)
+        bid = existing['id'] if existing else str(uuid.uuid4())
+        row = {
+            'id': bid,
+            'category': key[0],
+            'period': key[1],
+            'limit_amount': float(limit_amount),
+            'alert_threshold_pct': int(alert_threshold_pct),
+        }
+        self._budgets[key] = row
+        return dict(row)
+
+    def get_budget_status(self) -> List[Dict]:
+        out = []
+        for (_, period), b in sorted(self._budgets.items()):
+            start, end = _period_bounds_nairobi(period)
+            s_naive, e_naive = start.replace(tzinfo=None), end.replace(tzinfo=None)
+            spent = 0.0
+            if not self._df.empty:
+                sub = self._df[
+                    self._df['is_spend']
+                    & (self._df['merchant_category'] == b['category'])
+                    & (self._df['timestamp'] >= pd.Timestamp(s_naive))
+                    & (self._df['timestamp'] < pd.Timestamp(e_naive))
+                ]
+                spent = float(sub['amount'].sum())
+            out.append({
+                'budget_id': b['id'],
+                'category': b['category'],
+                'period': b['period'],
+                'limit_amount': b['limit_amount'],
+                'alert_threshold_pct': b['alert_threshold_pct'],
+                'spent_this_period': spent,
+            })
+        return out
+
+    def get_recent_budget_alerts(self, since_days: int = 45) -> List[Dict]:
+        cutoff = (today_nairobi() - timedelta(days=since_days)).isoformat()
+        return [dict(v) for v in self._alerts.values() if v['period_start'] >= cutoff]
+
+    def record_budget_alert(self, budget_id: str, period_start: str, alert_level: str,
+                            amount_spent: float = 0.0) -> bool:
+        self._alerts[(budget_id, period_start, alert_level)] = {
+            'budget_id': budget_id,
+            'period_start': period_start,
+            'alert_level': alert_level,
+        }
+        return True
+
+    def get_schema(self) -> str:
+        return ""

@@ -232,19 +232,22 @@ def create_public_app(settings: PublicSettings | None = None, db: Database | Non
             raise HTTPException(status_code=404, detail="Not found") from None
         return {"deleted": True}
 
+    @app.get("/", include_in_schema=False)
+    def root():
+        return JSONResponse({"service": "PesaPilot-"})
+
     web_dir = settings.web_dir
     if os.path.isdir(web_dir):
         index_path = os.path.join(web_dir, "index.html")
+        static_dir = os.path.join(web_dir, "static")
 
-        @app.get("/u", include_in_schema=False)
-        def upload_page():
-            return FileResponse(index_path, media_type="text/html; charset=utf-8")
+        if os.path.isfile(index_path):
+            @app.get("/u", include_in_schema=False)
+            def upload_page():
+                return FileResponse(index_path, media_type="text/html; charset=utf-8")
 
-        @app.get("/", include_in_schema=False)
-        def root():
-            return JSONResponse({"service": "PesaPilot-"})
-
-        app.mount("/static", StaticFiles(directory=os.path.join(web_dir, "static")), name="static")
+        if os.path.isdir(static_dir):
+            app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     return app
 

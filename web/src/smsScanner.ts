@@ -9,7 +9,7 @@ export interface ScanStats {
   skipped: number;
 }
 
-const MPESA_ADDRESSES = new Set(['mpesa', 'm-pesa']);
+const MPESA_ADDRESSES = new Set(['mpesa', 'mpesajumbe']);
 const MIN_BODY = 10;
 const MAX_BODY = 1000;
 const MAX_TAG_CHARS = 262_144;
@@ -48,7 +48,7 @@ export function parseAttributes(tag: string): Record<string, string> {
 }
 
 export function toRecord(attributes: Record<string, string>): SmsRecord | null {
-  const address = (attributes['address'] ?? '').trim().toLowerCase();
+  const address = (attributes['address'] ?? '').trim().toLowerCase().replace(/[^a-z]/g, '');
   if (!MPESA_ADDRESSES.has(address)) return null;
   if (attributes['type'] !== '1') return null;
   const date = attributes['date'] ?? '';

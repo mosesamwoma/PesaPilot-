@@ -24,7 +24,7 @@ TOKEN_HELP = (
     "API_TOKEN must be set to a random secret of at least "
     f"{MIN_API_TOKEN_LENGTH} characters. Generate one with:\n"
     "  python3 -c \"import secrets; print(secrets.token_urlsafe(32))\"\n"
-    "or run scripts/generate_secrets.sh to create a complete .env."
+    "or run scripts/gen-secrets.sh to create a complete .env."
 )
 
 
