@@ -34,7 +34,10 @@ from src.security import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
 
-WEB_DIST = Path(__file__).resolve().parents[2] / 'web_dist'
+ROOT = Path(__file__).resolve().parents[2]
+WEB_DIST = ROOT / 'web_dist'
+if not (WEB_DIST / 'index.html').is_file() and (ROOT / 'web' / 'dist').is_dir():
+    WEB_DIST = ROOT / 'web' / 'dist'
 MAX_BATCH_MESSAGES = 500
 MAX_BATCH_BYTES = 200_000
 MAX_IMPORT_MESSAGES = env_int('PP_MAX_TRANSACTIONS_PER_USER', 100_000, 1, 1_000_000)
