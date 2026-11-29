@@ -139,7 +139,7 @@ def _link(kind: str, token: str) -> str:
 
 
 def _issue_link(db, uid: str, kind: str) -> str:
-    token = secrets.token_urlsafe(32)
+    token = secrets.token_hex(32)
     db.issue_upload_token(uid, hash_token(token), UPLOAD_TTL if kind == 'upload' else LINK_TTL, kind)
     return _link(kind, token)
 

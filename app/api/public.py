@@ -141,7 +141,7 @@ def exchange(payload: ExchangeRequest, request: Request) -> Dict[str, str]:
     token = payload.token
     if not _TOKEN_RE.fullmatch(token):
         raise HTTPException(status_code=401, detail='Invalid link')
-    session_token = secrets.token_urlsafe(32)
+    session_token = secrets.token_hex(32)
     row = _db()._fetch_one(
         'SELECT app.exchange_link(%s::bytea, %s::bytea, %s)::text AS user_id',
         (hash_token(token), hash_token(session_token), SESSION_TTL),
@@ -366,7 +366,7 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
     )
     audit(uid, 'xml_upload', {'bytes': total, 'messages': seen}, role='pp_api')
 
-    dashboard_token = secrets.token_urlsafe(32)
+    dashboard_token = secrets.token_hex(32)
     user_db.issue_upload_token(uid, hash_token(dashboard_token), LINK_TTL, 'dashboard')
     return HTMLResponse(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
