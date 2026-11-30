@@ -187,7 +187,7 @@ class MpesaParser:
             if record is None:
                 return None
             if record['transaction_id'] is None:
-                logger.debug(f"Skipping SMS with no transaction ID: {body[:60]!r}")
+                logger.debug('Skipping SMS with no transaction ID')
                 return None
 
             timestamp = self._parse_timestamp(raw_date, readable_date, body)

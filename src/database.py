@@ -179,7 +179,11 @@ def _context_key() -> Optional[bytes]:
         if len(raw) == 64 and re.fullmatch(r'[0-9a-fA-F]{64}', raw):
             key = bytes.fromhex(raw)
         else:
-            key = base64.b64decode(raw + '=' * (-len(raw) % 4), validate=True)
+            padded = raw + '=' * (-len(raw) % 4)
+            try:
+                key = base64.b64decode(padded, validate=True)
+            except (ValueError, binascii.Error):
+                key = base64.urlsafe_b64decode(padded)
     except (ValueError, binascii.Error) as exc:
         raise RuntimeError("PP_CONTEXT_KEY must be 32 random bytes in base64 or hex") from exc
     if len(key) != 32:
@@ -662,7 +666,7 @@ class PostgresDB:
 
     def execute_query(self, sql: str, strict: bool = False) -> List[Dict]:
         if not self.user_id or not is_safe_select_sql(sql):
-            logger.warning(f"execute_query rejected SQL (user={bool(self.user_id)}): {(sql or '')[:100]!r}")
+            logger.warning('execute_query rejected SQL (user=%s)', bool(self.user_id))
             return []
         cleaned = sql.strip().rstrip(';').strip()
         wrapped = f"SELECT * FROM ({cleaned}) AS _llm_query LIMIT {_QUERY_ROW_LIMIT}"

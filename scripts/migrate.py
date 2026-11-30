@@ -41,7 +41,11 @@ def decode_key(name: str, raw: str) -> bytes:
         if len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value):
             key = bytes.fromhex(value)
         else:
-            key = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+            padded = value + "=" * (-len(value) % 4)
+            try:
+                key = base64.b64decode(padded, validate=True)
+            except (ValueError, binascii.Error):
+                key = base64.urlsafe_b64decode(padded)
     except (ValueError, binascii.Error) as exc:
         raise ValueError(f"{name} must be valid base64 or hex") from exc
     if len(key) != 32:

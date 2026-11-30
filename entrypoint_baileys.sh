@@ -28,7 +28,11 @@ try:
     if len(raw) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw):
         key = bytes.fromhex(raw)
     else:
-        key = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
+        padded = raw + "=" * (-len(raw) % 4)
+        try:
+            key = base64.b64decode(padded, validate=True)
+        except (ValueError, binascii.Error):
+            key = base64.urlsafe_b64decode(padded)
 except (ValueError, binascii.Error):
     raise SystemExit(1)
 raise SystemExit(0 if len(key) == 32 else 1)

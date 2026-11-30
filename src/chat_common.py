@@ -120,7 +120,7 @@ CATEGORY_SYNONYMS: Dict[str, List[str]] = {
     'other': ['other', 'miscellaneous', 'misc'],
 }
 
-HELP_SECTIONS = """🤖 **PesaPilot- - Your AI Financial Assistant**
+HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
 
 **CHARTS** (describe what you want, in your own words; I pick the best chart if you don't name one):
   • "Pie chart of my spending by category last month"
