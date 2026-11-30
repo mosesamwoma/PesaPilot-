@@ -126,6 +126,7 @@ _SECRET_PATTERNS = [
     re.compile(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}'),
     re.compile(r'(?i)(password|passwd|pwd|api[_-]?key|token|secret)(["\']?\s*[:=]\s*["\']?)[^\s"\',;&]{4,}'),
     re.compile(r'(?i)(postgres(?:ql)?://[^:/\s]+:)[^@\s]+(@)'),
+    re.compile(r'(?<!\d)\d{4,12}\s*[-–—]\s*(?=[A-Z0-9]{10}\b)'),
 ]
 
 
@@ -135,6 +136,7 @@ def redact_secrets(text: str) -> str:
     out = _SECRET_PATTERNS[1].sub(r'\1***', out)
     out = _SECRET_PATTERNS[2].sub(r'\1\2***', out)
     out = _SECRET_PATTERNS[3].sub(r'\1***\2', out)
+    out = _SECRET_PATTERNS[4].sub('[REDACTED]-', out)
     return out
 
 
