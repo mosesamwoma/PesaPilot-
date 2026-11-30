@@ -34,6 +34,21 @@ export function toWhatsAppText(text: string): string {
   return text.replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
 }
 
+const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
+
+// WhatsApp reliably auto-links a URL when it is the whole message. Sending the
+// explanatory text first and the bare URL second avoids "copy the whole thing".
+export function splitLinkMessages(text: string): string[] {
+  const urls = [...text.matchAll(URL_RE)].map((match) => match[0].replace(/[)\].,;!?]+$/, ''));
+  if (urls.length === 0) return [text];
+  const withoutUrls = text
+    .replace(URL_RE, '')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/[ \t]+$/gm, '')
+    .trim();
+  return withoutUrls.length > 0 ? [withoutUrls, ...urls] : urls;
+}
+
 export class WhatsAppConnection implements Transport {
   private sock: WASocket | null = null;
   private connected = false;
@@ -167,7 +182,9 @@ export class WhatsAppConnection implements Transport {
 
   async sendText(jid: string, text: string): Promise<void> {
     if (!this.sock || !this.connected) throw new Error('not connected');
-    await this.sock.sendMessage(jid, { text: toWhatsAppText(text) });
+    for (const part of splitLinkMessages(text)) {
+      await this.sock.sendMessage(jid, { text: toWhatsAppText(part) });
+    }
   }
 
   async sendImage(jid: string, png: Buffer, caption: string): Promise<void> {

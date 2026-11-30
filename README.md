@@ -279,19 +279,24 @@ Paste this helper into **every new terminal**:
 pp_local_env() {
   set -a; . ./.env; set +a
   export PP_DB_HOST=127.0.0.1 PP_DB_NAME=pp_local_test
-  export PP_PUBLIC_BASE_URL=http://127.0.0.1:8000
-  export PP_ALLOWED_HOSTS=localhost,127.0.0.1
+  # Use this machine's LAN IP when you want to tap bot links on your phone.
+  # Find it with: ip -4 -o addr show scope global
+  export PP_PUBLIC_BASE_URL=http://192.168.8.41:8000
+  export PP_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.8.41
 }
 ```
 
 | Terminal | Command |
 | --- | --- |
-| 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 127.0.0.1 --port 8000 --no-server-header` |
+| 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 0.0.0.0 --port 8000 --no-server-header` |
 | 2: Core API | `pp_local_env; venv/bin/python -m uvicorn app.api.internal:app_factory --factory --host 127.0.0.1 --port 8001 --no-server-header` |
 | 3: Worker | `pp_local_env; venv/bin/python -m app.worker` |
 | 4: Bot | `pp_local_env; export BOT_API_URL=http://127.0.0.1:8001 BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/auth"; mkdir -p "$BAILEYS_AUTH_PATH"; npm --prefix whatsapp/bot start` |
 
 Scan the bot's QR in **Linked devices**, or set `BOT_PAIRING_NUMBER` first to pair by code.
+
+Links are sent as their own WhatsApp message, so they are tappable. Your phone must be on the same
+network as the LAN IP in `PP_PUBLIC_BASE_URL`; for `127.0.0.1`, links only work on this machine.
 
 ### 4. Health checks and invite
 

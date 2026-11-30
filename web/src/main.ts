@@ -37,7 +37,7 @@ function takeToken(): string | null {
 
 function explain(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 401) return 'Your session expired. Send "upload" to the bot to get a fresh link.';
+    if (error.status === 401) return 'Your session expired. Send "dashboard" to the bot to get a fresh link.';
     return error.message;
   }
   return 'Something went wrong. Check your connection and try again.';
@@ -221,7 +221,7 @@ function accountCard(api: ApiClient): HTMLElement {
 async function main(): Promise<void> {
   const token = takeToken();
   if (token === null) {
-    message('Open the link from WhatsApp', 'Send "upload" to the PesaPilot- bot to get a private, single-use link.', true);
+    message('Open the link from WhatsApp', 'Send "dashboard" to the PesaPilot- bot to get a private, single-use link.', true);
     return;
   }
   const api = new ApiClient();
