@@ -24,6 +24,7 @@ venv/
 *.dump
 *.sql.gz
 .DS_Store
-.vscode/
-.baileys_auth/
+.vscode/settings.json
+baileys_auth
+auth/
 .kilo/agents/data.md
