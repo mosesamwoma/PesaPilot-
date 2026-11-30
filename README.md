@@ -291,7 +291,7 @@ pp_local_env() {
 | 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 0.0.0.0 --port 8000 --no-server-header` |
 | 2: Core API | `pp_local_env; venv/bin/python -m uvicorn app.api.internal:app_factory --factory --host 127.0.0.1 --port 8001 --no-server-header` |
 | 3: Worker | `pp_local_env; venv/bin/python -m app.worker` |
-| 4: Bot | `pp_local_env; export BOT_API_URL=http://127.0.0.1:8001 BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/auth"; mkdir -p "$BAILEYS_AUTH_PATH"; npm --prefix whatsapp/bot start` |
+| 4: Bot | `pp_local_env; export BOT_API_URL=http://127.0.0.1:8001 BAILEYS_AUTH_PATH="$PWD/auth"; mkdir -p "$BAILEYS_AUTH_PATH"; npm --prefix whatsapp/bot start` |
 
 Scan the bot's QR in **Linked devices**, or set `BOT_PAIRING_NUMBER` first to pair by code.
 
