@@ -142,7 +142,7 @@ def get_analyzer() -> MpesaAnalyzer:
 
         return MpesaAnalyzer(db=database('pp_worker').for_user(user_id), user_id=user_id)
     st.error(
-        "Set DASHBOARD_USER_ID to a user id from `docker compose run --rm migrate admin users` "
+        "Set DASHBOARD_USER_ID to a user id from `venv/bin/python scripts/admin.py users` "
         "(with the database reachable and the PP_* secrets in .env), or set DASHBOARD_XML to an "
         "SMS Backup & Restore export to explore it offline."
     )

@@ -36,6 +36,7 @@ Required values in `.env`:
 - `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` — each 32 random bytes in base64 or hex, and all different
 - `PP_INTERNAL_TOKEN` — at least 32 random characters
 - `PP_JOIN_CODE` — the first invite code
+- `PP_JOIN_CODE_MAX_USES` — leave at `1` unless you deliberately want more bootstrap users
 - `PP_PUBLIC_BASE_URL` and `PP_ALLOWED_HOSTS` — set these to your real domain in production
 - `GROQ_API_KEY` and `BOT_PAIRING_NUMBER` — optional
 
@@ -163,3 +164,12 @@ curl -fsS http://127.0.0.1:8000/
 ```
 
 Keep port 5432 private. Only Caddy or a reverse proxy should ever expose the public API in production; core, worker and bot stay on the internal network.
+
+### Before a real deployment
+
+- Import check: `sms-20261119141547.xml` has 5,573 messages; 3,527 are M-Pesa. The import stores 3,292 transactions, skips 229 non-transactions and merges 6 duplicates.
+- WhatsApp: charts arrive as images, `**bold**` is converted to WhatsApp's `*bold*`, and `weekly on/off` plus `monthly on/off` control summaries. Monthly summaries are new.
+- Invites: use `venv/bin/python scripts/admin.py join-code` for real users. The bootstrap `PP_JOIN_CODE` admits one person by default.
+- Legacy folders: `src/`, `dashboard/` and `whatsapp/` are connected to the multi-user server. The local Streamlit dashboard needs `DASHBOARD_USER_ID` or `DASHBOARD_XML`.
+- Database name: the default is `pesapilot-_db`. It works, but quote it in psql, for example `psql "dbname=pesapilot-_db"` or `\c "pesapilot-_db"`.
+- Superuser password: `scripts/gen-secrets.sh` generates one. You must set that generated password on the PostgreSQL superuser; the script prints the exact command.
