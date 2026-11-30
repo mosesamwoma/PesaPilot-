@@ -2,78 +2,252 @@
 
 **A private, multi-user M-Pesa assistant on WhatsApp.**
 
-Import your SMS backup once, then just chat: ask questions in plain language, get charts, summaries, budgets, forecasts, anomaly alerts and automatic weekly/monthly reports.
+Users link their SMS history once, then chat: ask questions in plain language, get charts, summaries, budgets, forecasts and anomaly alerts, and add new transactions by pasting an M-Pesa message with their PIN. Everything runs on a server you own, with one PostgreSQL database and no third-party database.
 
-> "What did I spend on food this month?" → answer + chart, straight in WhatsApp.
+> "What did I spend on food last month?" → answer + chart, straight in WhatsApp.
 
 ---
 
 ## Features
 
-- **Ask naturally**: "Top 5 expenses?", "How much to Safaricom?"
+- **Ask naturally**: "Top 5 expenses?", "How much to Safaricom?", "forecast the next 14 days".
 - **Charts as images**: pie, line, treemap, heatmap, forecast, overview and more.
-- **Reports**: daily, weekly, monthly, 90-day and all-time summaries, plus optional automatic delivery.
-- **Budgets and alerts**: set category budgets (weekly or monthly) and get warned.
+- **Reports**: today, week, month, 90 days, all time, with optional automatic weekly and monthly delivery.
+- **Budgets and alerts**: category budgets (weekly or monthly) with WhatsApp warnings.
 - **Insights**: financial health score, recurring payments, cash runway, anomalies, forecasts.
-- **Multi-user and private**: each user's data is isolated with PostgreSQL row-level security; JIDs are encrypted and PINs are hashed.
-- **Works without AI**: deterministic analysis runs with no API key. Add a Groq key for natural wording and chart interpretation.
-- **Bare metal friendly**: no Docker required (a `docker-compose.yml` is included as an option).
+- **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time import.
+- **Works without AI**: deterministic analysis runs with no API key. Add a Groq key for natural wording.
 
 ## How it works
 
-```
- WhatsApp ──► Bot (Baileys, :9100 health)
-                 │  PP_INTERNAL_TOKEN
-                 ▼
-            Core API (:8001) ──► PostgreSQL (RLS, private)
-                                      ▲
- Browser ──► Public API (:8000)       │
- (upload, dashboard links)            │
-                                 Worker (imports, scheduled summaries)
+```mermaid
+flowchart LR
+    U[User on WhatsApp] -->|messages| B[bot<br/>Baileys, TypeScript]
+    B -->|internal token| C[core<br/>FastAPI]
+    C --> D[(PostgreSQL<br/>row level security)]
+    W[worker<br/>imports, summaries, alerts] --> D
+    W -->|outbox| C
+    C -->|outbox claim| B
+    U -->|one time upload link| X[caddy, HTTPS]
+    X --> A[api<br/>FastAPI]
+    A --> D
 ```
 
-| Process | Local port | Purpose |
+| Service | Role | Local port (bare metal) |
 | --- | --- | --- |
-| Public API | `8000` | Upload page, private dashboard links, health check |
-| Core API | `8001` | WhatsApp commands, AI answers, charts, outbox replies |
-| Worker | none | Imports SMS batches, sends scheduled summaries |
-| Bot | `9100` (health) | Baileys WhatsApp connection; relays messages to core |
-| Dashboard | Streamlit | Optional local-only explorer |
+| `bot` | Holds the WhatsApp session (Baileys). Forwards direct messages to `core`, sends replies, charts and scheduled messages. Never touches the database. | `9100` (health) |
+| `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. | `8001` |
+| `api` | The only public service (behind Caddy). Serves the one-time upload page, dashboard and session API. | `8000` |
+| `worker` | Processes uploaded batches, queues weekly/monthly summaries and budget alerts, purges expired data. | none |
+| `migrate` | Creates roles and schema, seeds secrets. Also runs the `admin` tool. | none |
+| `caddy` | TLS, request size limits, security headers (Docker only). | 80 / 443 |
 
-All processes read the same `.env`. Only the public API is ever safe to expose, and only through HTTPS.
+PostgreSQL runs on the **host**, not in Compose. The Python services connect with different, least-privilege roles.
+
+## The data rule
+
+Your history gets into the server in exactly one way, once.
+
+1. The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes.
+2. They upload their *SMS Backup & Restore* XML file on that page.
+3. When every transaction is stored, the account is **sealed**: no upload page, no browser import, no dashboard import. The database itself refuses to issue another upload token.
+4. After that, data can only be added on WhatsApp: send your PIN, a dash, then the M-Pesa message.
+
+```
+1234-UFMD8OKA9Z Confirmed. Ksh250.00 paid to JAVA HOUSE. on 18/11/26 at 6:15 PM. New M-PESA balance is Ksh1,200.50. Transaction cost, Ksh0.00.
+```
+
+- A wrong PIN saves nothing. Five wrong PINs lock the account for 15 minutes; each further failure doubles the lock, up to 24 hours. A correct PIN is also refused during a lock, so locks can't be used to test guesses.
+- A `PIN-message` does **not** unlock other commands. Only the PIN prompt does, for 15 minutes.
+- The reply reminds the user to delete the message, because it contains the PIN.
+- A failed or empty upload does not seal the account; request a new link.
+- Duplicates are ignored by M-Pesa transaction ID, so nothing is counted twice.
 
 ---
 
-## Quick start (local)
+## Deploy with Docker
 
-**Requirements:** Python 3, PostgreSQL 13+, Node.js 22+, `openssl`.
+### Requirements
 
-Run everything from the repository root. Use a **throwaway database** while learning.
+- A Linux server with **Docker** and the **Compose plugin**.
+- **PostgreSQL 13+ on the host**, with the `pgcrypto` extension available (bundled with the main package or `postgresql-contrib`).
+- A **domain name** pointing at the server (Caddy issues the certificate automatically).
+- A phone number for the bot's WhatsApp account.
 
-### 1. Install dependencies
+### 1. Prepare PostgreSQL
+
+The containers reach the host database through `host.docker.internal`, which Compose maps for you.
+
+```bash
+sudo -u postgres createdb "pesapilot-_db"
+```
+
+In `postgresql.conf`, listen on the Docker bridge address:
+
+```conf
+listen_addresses = 'localhost,172.17.0.1'
+```
+
+In `pg_hba.conf`, allow the bridge network with password auth:
+
+```conf
+host  pesapilot-_db  all  172.16.0.0/12  scram-sha-256
+```
+
+Then reload PostgreSQL and **keep port 5432 closed to the internet**:
+
+```bash
+sudo systemctl reload postgresql
+```
+
+### 2. Configure
+
+```bash
+git clone https://github.com/mosesamwoma/PesaPilot-.git
+cd PesaPilot-
+scripts/gen-secrets.sh
+```
+
+The script writes `.env` (mode 600) with fresh random secrets and **refuses to overwrite** an existing file, so never delete `.env` just to re-run it. It prints one command that sets the database superuser password to the generated value; run it.
+
+Then edit `.env`:
+
+| Set | Value |
+| --- | --- |
+| `PP_DOMAIN` | your domain, e.g. `pesa.example.com` |
+| `PP_PUBLIC_BASE_URL` | same domain with `https://` |
+| `PP_ALLOWED_HOSTS` | the domain |
+| `PP_SUPPORT_CONTACT` | shown in the consent message |
+| `GROQ_API_KEY` | optional, enables AI wording |
+| `BOT_PAIRING_NUMBER` | optional, link by pairing code instead of QR (digits only, no `+`) |
+
+> ⚠️ **Back up** `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` and `PP_INTERNAL_TOKEN`. Without them users can't be recognised, sessions can't be resolved and the bot can't reach core. The three keys must all be different; migration and services refuse to start otherwise.
+
+### 3. Start
+
+```bash
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+`migrate` runs first: it creates the roles, the `app` schema and the invite code, applies `schema/0001_init.sql`, and verifies the context key in `.env` matches the one stored in the database.
+
+The bot then prints a **QR code** (or pairing code) in its log. In WhatsApp open **Linked devices** and link it. The session is stored in the `baileys` volume, so it survives restarts.
+
+### 4. Invite people
+
+```bash
+docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Wanjiku"
+```
+
+Share the printed code (shown once, stored only as a hash). The person messages the bot, sends the code, accepts consent, chooses a PIN, then sends `upload`.
+
+The bootstrap `PP_JOIN_CODE` from `.env` admits `PP_JOIN_CODE_MAX_USES` people (default 1).
+
+### 5. Update
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+`schema/0001_init.sql` is applied once and recorded with a checksum. Editing it afterwards is **refused**, not silently ignored. Treat it as frozen once you have users; later changes need a new, hand-written migration.
+
+---
+
+## Docker command cheat sheet
+
+Save yourself typing by adding an alias for the admin tool:
+
+```bash
+alias pp-admin='docker compose run --rm migrate admin'
+```
+
+### Lifecycle
+
+| Task | Command |
+| --- | --- |
+| Start / rebuild everything | `docker compose up -d --build` |
+| See what's running | `docker compose ps` |
+| Stop (keeps data and WhatsApp session) | `docker compose down` |
+| Restart one service | `docker compose restart bot` |
+| Rebuild one service | `docker compose up -d --build core` |
+| Clean rebuild | `docker compose build --no-cache && docker compose up -d` |
+
+### Logs
+
+| Task | Command |
+| --- | --- |
+| Follow the key services | `docker compose logs -f core worker bot` |
+| Last 100 lines of one service | `docker compose logs --tail=100 api` |
+| Bot QR / pairing code | `docker compose logs -f bot` |
+
+### Admin tool
+
+| Task | Command |
+| --- | --- |
+| List users (ids, status, counts, no personal data) | `pp-admin users` |
+| List invite codes and usage | `pp-admin codes` |
+| Mint an invite code | `pp-admin join-code --uses 1 --days 7 --label "Name"` |
+| Revoke **all** invite codes | `pp-admin revoke-codes` |
+| Applied migration status | `docker compose run --rm migrate migrate --status` |
+
+(Without the alias, use `docker compose run --rm migrate admin <command>`.)
+
+### Backup and restore
+
+```bash
+# Backup (store the four secrets from .env SEPARATELY from the dump)
+sudo -u postgres pg_dump "pesapilot-_db" | gzip > pesapilot-$(date +%F).sql.gz
+
+# Restore into a fresh database
+sudo -u postgres createdb "pesapilot-_db"
+gunzip -c pesapilot-YYYY-MM-DD.sql.gz | sudo -u postgres psql "dbname=pesapilot-_db"
+```
+
+A dump without the keys cannot map WhatsApp numbers back to users.
+
+### Reset the WhatsApp link
+
+If the bot is logged out or you want to link a different number, remove the session volume and restart:
+
+```bash
+docker compose down
+docker volume ls | grep baileys          # find the exact volume name
+docker volume rm <volume-name>
+docker compose up -d && docker compose logs -f bot
+```
+
+### Retention (daily purge in the worker)
+
+| Data | Kept |
+| --- | --- |
+| Raw SMS text | Discarded as soon as each batch is processed; only parsed fields are stored |
+| Upload links, sessions | Minutes to hours; sessions last 6 hours at most |
+| Pending registrations | 7 days |
+| Audit log | 90 days |
+| Finished import records | 30 days |
+| Accounts with no activity | 365 days, then deleted |
+
+Users can export or delete everything themselves at any time.
+
+---
+
+## Run without Docker (local development)
+
+Use a **throwaway database** while learning. Requirements: Python 3, PostgreSQL 13+, Node.js 22+, `openssl`.
+
+### 1. Install
 
 ```bash
 python3 -m venv venv              # skip if venv/ already exists
 venv/bin/python -m pip install -r requirements.txt
 npm --prefix web install
 npm --prefix whatsapp/bot install
+bash scripts/gen-secrets.sh       # skip if .env exists; never rerun to "fix" it
 ```
 
-### 2. Create secrets
-
-```bash
-bash scripts/gen-secrets.sh
-```
-
-> ⚠️ If `.env` already exists, **keep it and do not rerun the script**. It refuses to overwrite so secrets are not rotated by accident.
-
-For a local run you can leave `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` and `PP_SUPPORT_CONTACT` blank; the helper below overrides them.
-
-**Back up** `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` and `PP_INTERNAL_TOKEN`. Changing them breaks encrypted JIDs, PIN hashes, RLS context and bot-to-core auth.
-
-### 3. Prepare PostgreSQL
-
-Set the superuser password to the generated value (the secret is not printed):
+Set the superuser password to the generated value (secret not printed):
 
 ```bash
 set -a; . ./.env; set +a
@@ -82,9 +256,7 @@ ALTER USER :"role" PASSWORD :'pw';
 SQL
 ```
 
-If `sudo` prompts for a password, run the `ALTER USER` command printed by `gen-secrets.sh` instead.
-
-Create a test database and apply the schema:
+### 2. Database and build
 
 ```bash
 sudo -u postgres dropdb --if-exists pp_local_test
@@ -94,22 +266,14 @@ set -a; . ./.env; set +a
 export PP_DB_HOST=127.0.0.1 PP_DB_NAME=pp_local_test
 venv/bin/python scripts/migrate.py
 venv/bin/python scripts/migrate.py --status
-```
 
-`schema/0001_init.sql` is stored with a checksum. If it changes after being applied, create a fresh database; migration refuses drift on purpose.
-
-### 4. Build the front ends
-
-```bash
 npm --prefix web run typecheck && npm --prefix web run build
 npm --prefix whatsapp/bot run typecheck && npm --prefix whatsapp/bot run build
 ```
 
-The public API serves `web/dist` automatically.
+### 3. Run the four processes
 
-### 5. Run the four processes
-
-Paste this helper into **every new terminal**. It loads `.env`, then forces local values:
+Paste this helper into **every new terminal**:
 
 ```bash
 pp_local_env() {
@@ -120,212 +284,185 @@ pp_local_env() {
 }
 ```
 
-**Terminal 1: Public API**
+| Terminal | Command |
+| --- | --- |
+| 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 127.0.0.1 --port 8000 --no-server-header` |
+| 2: Core API | `pp_local_env; venv/bin/python -m uvicorn app.api.internal:app_factory --factory --host 127.0.0.1 --port 8001 --no-server-header` |
+| 3: Worker | `pp_local_env; venv/bin/python -m app.worker` |
+| 4: Bot | `pp_local_env; export BOT_API_URL=http://127.0.0.1:8001 BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/auth"; mkdir -p "$BAILEYS_AUTH_PATH"; npm --prefix whatsapp/bot start` |
 
-```bash
-pp_local_env
-venv/bin/python -m uvicorn app.api.public:app_factory --factory \
-  --host 127.0.0.1 --port 8000 --no-server-header
-```
+Scan the bot's QR in **Linked devices**, or set `BOT_PAIRING_NUMBER` first to pair by code.
 
-**Terminal 2: Core API**
-
-```bash
-pp_local_env
-venv/bin/python -m uvicorn app.api.internal:app_factory --factory \
-  --host 127.0.0.1 --port 8001 --no-server-header
-```
-
-**Terminal 3: Worker**
-
-```bash
-pp_local_env
-venv/bin/python -m app.worker
-```
-
-**Terminal 4: WhatsApp bot**
-
-```bash
-pp_local_env
-export BOT_API_URL=http://127.0.0.1:8001
-export BAILEYS_AUTH_PATH="$PWD/whatsapp/bot/auth"
-mkdir -p "$BAILEYS_AUTH_PATH"
-npm --prefix whatsapp/bot start
-```
-
-The bot prints a QR code. In WhatsApp go to **Linked devices** and scan it. To pair by code instead, set `BOT_PAIRING_NUMBER` (country code, digits only, no `+`) before starting.
-
-> Core uses `8001` locally so it doesn't clash with the public API. Docker Compose maps core to `8000` inside its own network.
-
-### 6. Check health
+### 4. Health checks and invite
 
 ```bash
 curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS http://127.0.0.1:8001/healthz
 curl -fsS http://127.0.0.1:9100/healthz     # OK only after WhatsApp is linked
 venv/bin/python -c 'import os,time; p="/tmp/pp-worker-alive"; print("worker-ok" if os.path.exists(p) and time.time()-os.path.getmtime(p)<300 else "worker-down")'
-```
 
-Open <http://127.0.0.1:8000/> to see the upload page.
-
-### 7. Invite yourself and say hello
-
-```bash
-set -a; . ./.env; set +a
-export PP_DB_HOST=127.0.0.1 PP_DB_NAME=pp_local_test
+# in a shell with pp_local_env loaded:
+venv/bin/python scripts/admin.py users
 venv/bin/python scripts/admin.py join-code --uses 1 --days 7 --label local
 ```
 
-Send the printed code (shown once, stored only as a hash) from the WhatsApp account you want to test, then send `help`.
+Open <http://127.0.0.1:8000/> for the upload page, then send the invite code to the bot from WhatsApp.
+
+> Locally, core uses `8001` so it doesn't clash with the public API. In Compose, core listens on `8000` inside its own private network.
 
 ---
 
 ## Using PesaPilot in WhatsApp
 
-| Want to… | Do this |
+Everything is typed in WhatsApp. Anything that isn't a command is treated as a question.
+
+| Send | Result |
 | --- | --- |
-| **Import history** | Ask for upload; you get a one-time private link for an *SMS Backup & Restore* XML export. Upload closes permanently after the first successful import. |
-| **Add a new transaction** | Send `PIN-<full M-Pesa message>`, e.g. `1234-UFMD8OKA9Z Confirmed...`. **Delete that chat message afterwards**, it contains your PIN. |
-| **Ask a question** | "What did I spend on food?", "Top 5 expenses?", "How much to Safaricom?" |
-| **Get a chart** | Ask for a pie, line, treemap, heatmap, forecast, overview, etc. |
-| **Get a report** | `Summary`, `Daily summary`, `Weekly summary`, `Monthly summary`, `90 days`, `All time` |
-| **Auto reports** | `weekly on/off`, `monthly on/off` |
-| **Budgets** | `Set budget food 5000`, `Set budget transport 3000 weekly`, `My budgets` |
-| **Insights** | Financial health score, recurring payments, cash runway, anomalies, forecasts |
-| **Account** | `Pin` (change PIN), `Dashboard` (private link), `Delete` (erase account and data) |
+| an invite code | Starts registration. No account exists until a valid code is used. |
+| `upload` | One-time upload link (asks for PIN). Replies that uploads are closed once sealed. |
+| `1234-<M-Pesa message>` | Adds one transaction. **Delete the chat message afterwards.** |
+| `today` | Today's money in and out. |
+| `week`, `month` | Last full week or month compared with the one before. |
+| `weekly on/off`, `monthly on/off` | Automatic summaries on Monday and the 1st of the month. |
+| `set budget food 5000`, `set budget transport 3000 weekly`, `budgets` | Budget goals and status. Warnings at the alert threshold and when passed. |
+| `anomalies` | Unusual transactions, with the reason for each. |
+| `dashboard` | Private link to a page with a data summary, export and account deletion (asks for PIN). |
+| `pin` | Change PIN (asks for PIN). |
+| `delete` | Erase account and all data (asks for PIN, then a typed `DELETE`). |
+| `help` | The full list. |
+| anything else | A question: "what did I spend on food last month?", "pie chart of my spending", "forecast the next 14 days", "financial health score". Charts arrive as images. Asks for PIN, then stays unlocked for 15 minutes. |
 
-`**bold**` in replies is converted to WhatsApp's `*bold*`.
+Free-form questions call the Groq API when `GROQ_API_KEY` is set. Only the question text and computed aggregates are sent, **never raw messages**. Each user has a daily allowance (`PP_LLM_DAILY_LIMIT`). `**bold**` in replies is converted to WhatsApp's `*bold*`.
 
-## Admin: inviting users
+## Local dashboard
 
-```bash
-set -a; . ./.env; set +a
-export PP_DB_HOST=127.0.0.1 PP_DB_NAME=pp_local_test
-
-venv/bin/python scripts/admin.py users                                   # list users
-venv/bin/python scripts/admin.py join-code --uses 1 --days 7 --label x   # new invite
-venv/bin/python scripts/admin.py codes                                   # label, usage, expiry
-venv/bin/python scripts/admin.py revoke-codes                            # clears ALL invite records
-```
-
-The bootstrap `PP_JOIN_CODE` admits one person by default. Raise `PP_JOIN_CODE_MAX_USES` only if you deliberately want more bootstrap users.
-
-## Optional: local dashboard
-
-A Streamlit explorer for **your own computer only**. Never expose it on a server.
+A Streamlit dashboard (charts, forecasts, budgets, anomalies) for the **operator's own machine only**. It has no data entry. Never run it on the server or in Docker.
 
 ```bash
-# From the database
-set -a; . ./.env; set +a
-export PP_DB_HOST=127.0.0.1 PP_DB_NAME=pp_local_test
-export DASHBOARD_USER_ID=<id from scripts/admin.py users>
-venv/bin/python -m streamlit run dashboard/app.py --server.address 127.0.0.1
+pip install -r requirements.txt
 
-# Or offline from an SMS XML file
-DASHBOARD_XML=/path/to/sms-backup.xml \
-venv/bin/python -m streamlit run dashboard/app.py --server.address 127.0.0.1
+# Offline, from an SMS export, no database
+DASHBOARD_PASSWORD=choose-one DASHBOARD_XML=data/raw/sms.xml \
+  streamlit run dashboard/app.py --server.address 127.0.0.1
+
+# Or one account from the database (id from `admin users`), via an SSH tunnel to PostgreSQL
+DASHBOARD_USER_ID=<id> streamlit run dashboard/app.py --server.address 127.0.0.1
 ```
 
-One of `DASHBOARD_USER_ID` or `DASHBOARD_XML` is required. Set `DASHBOARD_PASSWORD` before letting anyone else reach it.
+One of `DASHBOARD_XML` or `DASHBOARD_USER_ID` is required. Without a password it answers only on localhost; set `DASHBOARD_PASSWORD` before letting anyone else reach it.
 
 ---
 
-## Configuration reference
+## Configuration
 
-### Database
+All values live in `.env` (see `.env.example`).
+
+### Database and secrets
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PP_DB_HOST`, `PP_DB_PORT`, `PP_DB_NAME` | `127.0.0.1`, `5432`, `pesapilot-_db` | The default name contains a hyphen; quote it: `psql "dbname=pesapilot-_db"`. |
-| `PP_DB_SUPERUSER`, `PP_DB_SUPERUSER_PASSWORD` | `postgres`, empty | Used only by `migrate.py` and admin commands. |
-| `PP_API_DB_PASSWORD`, `PP_WORKER_DB_PASSWORD` | empty | At least 20 characters each, and different. |
-
-### Secrets
-
-| Variable | Notes |
-| --- | --- |
-| `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` | 32 random bytes each (base64 or hex), all different. Never rotate casually. |
-| `PP_INTERNAL_TOKEN` | At least 32 random characters. Bot-to-core auth. |
-| `PP_JOIN_CODE` | Bootstrap invite code, at least 8 characters. |
+| `PP_DB_HOST`, `PP_DB_PORT`, `PP_DB_NAME` | `127.0.0.1`, `5432`, `pesapilot-_db` | The name contains a hyphen; quote it: `psql "dbname=pesapilot-_db"`. Compose points at `host.docker.internal`. |
+| `PP_DB_SUPERUSER`, `PP_DB_SUPERUSER_PASSWORD` | `postgres`, empty | Used only by `migrate` and admin commands. |
+| `PP_API_DB_PASSWORD`, `PP_WORKER_DB_PASSWORD` | generated | At least 20 characters each, and different. |
+| `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` | generated | 32 random bytes each (base64 or hex), all different. **Never rotate casually.** |
+| `PP_INTERNAL_TOKEN` | generated | At least 32 random characters; bot-to-core auth. |
 
 ### Access and limits
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PP_JOIN_CODE_MAX_USES`, `PP_JOIN_CODE_TTL_DAYS` | `1`, `30` | Bootstrap invite limits. |
-| `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration controls. |
-| `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Import cap. |
-| `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | XML upload cap. |
-| `PP_LLM_DAILY_LIMIT` | `20` | AI calls per user per day. |
-| `PP_FANOUT_SECONDS` | `300` | Worker summary interval. |
+| `PP_JOIN_CODE`, `PP_JOIN_CODE_MAX_USES`, `PP_JOIN_CODE_TTL_DAYS` | generated, `1`, `30` | Bootstrap invite code (at least 8 characters). |
+| `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
+| `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
+| `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise Caddy's limit if you change it. |
+| `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. |
+| `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. |
+| `BOT_OUTBOX_PER_MINUTE`, `BOT_INBOUND_PER_MINUTE` | `20`, `10` | Bot-side rate limits. |
+| `PP_FANOUT_SECONDS` | `300` | How often the worker checks summaries and alerts. |
 
-### Deployment
+### Public address and bot
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | empty | Required for real HTTPS deployment. The host guard rejects unknown `Host` headers. Locally, use `localhost,127.0.0.1` for both public and core APIs. |
+| `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. Locally use `localhost,127.0.0.1`. |
 | `PP_SUPPORT_CONTACT` | operator text | Shown in the consent message. |
+| `BOT_API_URL` | internal core URL | Must be `https`, or `http` on a private host. Locally `http://127.0.0.1:8001`. |
+| `BOT_PAIRING_NUMBER` | unset | Pair by code instead of QR; digits only, no `+`. |
 
 ### AI (optional)
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | empty | Without it, analysis still works; AI wording and chart interpretation are disabled. |
-| `LLM_MODEL_FAST`, `LLM_MODEL_SMART` | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Bare-metal Groq models. Compose maps `PP_LLM_MODEL` to legacy `LLM_MODEL`. |
-
-### Bot
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `BOT_API_URL` | internal core URL | Must be `https`, or `http` on a private host. Locally: `http://127.0.0.1:8001`. |
-| `BOT_PAIRING_NUMBER` | empty | Pair by code instead of QR; digits only, no `+`. |
-| `BOT_OUTBOX_PER_MINUTE`, `BOT_INBOUND_PER_MINUTE` | `20`, `10` | Bot rate limits. |
+| `GROQ_API_KEY` | unset | Without it, analysis still works; AI wording and chart interpretation are disabled. |
+| `PP_LLM_MODEL` (Compose) / `LLM_MODEL_FAST`, `LLM_MODEL_SMART` (bare metal) | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Compose maps `PP_LLM_MODEL` to the legacy `LLM_MODEL`. |
 
 ---
 
-## Privacy and security
+## Security model
 
-- **Isolation:** each user's rows are protected by PostgreSQL row-level security, signed with `PP_CONTEXT_KEY`.
-- **Least privilege:** roles `pp_api`, `pp_worker`, `pp_query` and `pp_owner`. Direct SQL access is read-only.
-- **Crypto:** JIDs use AES-GCM; PINs use PBKDF2 with an HMAC pepper. Lose the keys and you lose the data.
-- **AI exposure:** raw SMS rows stay in PostgreSQL. If Groq is enabled, only sanitized question text and small aggregate facts are sent.
-- **One-shot uploads:** uploads close after the first successful import. New transactions arrive only via the PIN-dash WhatsApp message.
-- **Network:** keep `5432`, `8001`, `9100` and the bot private. Only a reverse proxy (e.g. Caddy) should expose the public API.
+Any single layer can fail, so each one limits what the next has to trust.
 
-## Verifying your setup
+**Identity and access**
+- WhatsApp numbers are never stored in the clear. Lookup uses an HMAC (`PP_HMAC_KEY`); the reply address is encrypted with AES-256-GCM, bound to its purpose (`PP_ENCRYPTION_KEY`).
+- Registration needs an invite code, checked and consumed inside the database. Unknown senders get one prompt and create nothing; wrong codes are throttled per sender.
+- PINs are PBKDF2-SHA256 (600,000 iterations) over an HMAC-peppered value, so a leaked database alone can't be brute-forced offline. Trivial PINs (`1234`, `0000`…) are refused.
+- Bot-to-core auth is a long random bearer token compared in constant time.
 
-Importing `data/raw/sms-20261119141547.xml` should produce:
+**Data isolation**
+- PostgreSQL row-level security isolates every user. `pp_api`, `pp_worker` and `pp_query` are not owners and cannot bypass it; objects belong to a separate non-login `pp_owner` role.
+- A row is visible only when the session carries a user id signed with `PP_CONTEXT_KEY`. A forged or unsigned id sees nothing.
+- Sensitive operations (registration, PIN attempts, imports, tokens, sessions, deletion) are `SECURITY DEFINER` functions with a pinned `search_path`. The public API can't read PIN hashes or WhatsApp addresses, write transactions, or touch import state directly.
+- Free-form questions become SQL via the model, then pass a pattern-based allow list, run read-only with a timeout as a role that can read only two tables, under RLS. Writes, functions, system catalogs and multiple statements are rejected.
+
+**Network and web**
+- Only Caddy publishes ports. `core` and `worker` are off the edge network and publish nothing; `/internal/*` is blocked at the edge.
+- Request bodies are capped (1 MB; 25 MB on the upload route), hosts allow-listed, rate limits apply per user and per IP, and responses carry CSP, HSTS, frame, referrer and MIME protections.
+- Upload links are single-use, expire in 15 minutes and are stored only as hashes. Uploaded XML is parsed without entity resolution or network access.
+- Keep `5432`, `8001` and `9100` private.
+
+**Containers and secrets**
+- Services run as non-root with all capabilities dropped, a read-only filesystem, `no-new-privileges`, and process and memory limits.
+- Secrets live only in `.env`. Logs are scrubbed of tokens, passwords and connection strings.
+
+**Residual risks:** WhatsApp access via Baileys is unofficial and the number can be banned; anyone who controls both a user's WhatsApp account and PIN *is* that user; and the PIN travels inside a WhatsApp message, which is why the bot asks users to delete it.
+
+## Verification
+
+Tested against `sms-20261119141547.xml` (5,573 messages) on PostgreSQL 16.15:
 
 | Result | Expected |
 | --- | --- |
-| Messages in the XML | 5,573 |
-| Recognized as M-Pesa | 3,527 |
+| M-Pesa messages recognised | 3,527 |
 | Transactions stored | 3,292 |
-| Non-transactions skipped | 229 |
-| Duplicates merged | 6 |
+| Non-transactions skipped (balance enquiries, Fuliza notices…) | 229 |
+| In-file duplicates merged | 6 |
 
-Afterwards, `venv/bin/python scripts/admin.py users` should show `uploaded yes` and the stored transaction count for that user.
+Afterwards `pp-admin users` should show `uploaded yes` and the stored count for that user.
+
+Also passing end to end: registration, consent, PIN setup, lockout and escalation, one-time upload and sealing, `PIN-message` entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
+
+**Not covered:** a live WhatsApp session, a real Docker build with Caddy certificate issuance, PostgreSQL versions other than 16, and live Groq calls.
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| Bot `/healthz` fails | WhatsApp isn't linked yet. Scan the QR (or use `BOT_PAIRING_NUMBER`). |
-| Migration complains about drift | `0001_init.sql` changed after being applied. Create a fresh database. |
+| Containers can't reach PostgreSQL | Check `listen_addresses` includes `172.17.0.1`, `pg_hba.conf` allows `172.16.0.0/12`, and PostgreSQL was reloaded. |
+| `migrate` exits with a key error | The three keys in `.env` must be different, and the context key must match the one stored in the database. |
+| Migration complains about drift | `0001_init.sql` was edited after being applied. Restore it, or use a fresh database. |
 | `gen-secrets.sh` refuses to run | `.env` already exists. This is intentional; edit it by hand. |
+| No QR code in the bot log | Run `docker compose logs -f bot`; if the session is stale, [reset the WhatsApp link](#reset-the-whatsapp-link). |
+| Bot `/healthz` fails (bare metal) | WhatsApp isn't linked yet. |
 | Requests rejected with a host error | `PP_ALLOWED_HOSTS` doesn't include the host you're using. |
+| HTTPS certificate not issued | `PP_DOMAIN` must resolve to the server, with ports 80 and 443 open. |
+| Large uploads fail | Raise both `PP_UPLOAD_MAX_BYTES` and Caddy's 25 MB limit. |
 | `psql` fails on `pesapilot-_db` | Quote the name: `psql "dbname=pesapilot-_db"`. |
-| Worker reports `worker-down` | The worker hasn't touched `/tmp/pp-worker-alive` in 5 minutes. Check Terminal 3. |
-| Existing users can't log in after changing `.env` | A key or token was rotated. Restore the originals. |
-| No AI wording in replies | `GROQ_API_KEY` is unset or the user hit `PP_LLM_DAILY_LIMIT`. |
+| Users unrecognised after editing `.env` | A key or token was rotated. Restore the originals. |
+| No AI wording in replies | `GROQ_API_KEY` unset, or the user hit `PP_LLM_DAILY_LIMIT`. |
 
-## Production deployment
+## Limits worth knowing
 
-Run the same four processes with production values under `systemd` or your supervisor of choice:
-
-1. Fill `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` and `PP_SUPPORT_CONTACT`.
-2. Terminate TLS at Caddy (or another reverse proxy) in front of the public API only.
-3. Keep the database, core API, worker and bot off the public internet.
-4. Back up your four secret keys somewhere safe.
-
-`docker-compose.yml` is an optional alternative that uses the same `.env`.
+- A very large account (100,000 transactions) makes charts and forecasts slow; heavy requests are limited to three at a time.
+- The bot answers direct chats only; groups are ignored.
+- The weekly summary covers the last full Monday–Sunday week, the monthly one the last full calendar month. Each is queued once, as soon as the worker sees the period has closed.
+- Prophet forecasting needs enough history; with little data the forecast says so instead of guessing.
