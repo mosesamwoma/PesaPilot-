@@ -11,7 +11,6 @@ export interface BotConfig {
   healthPort: number;
 }
 
-
 function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, low: number, high: number): number {
   const raw = (env[name] ?? '').trim();
   if (raw === '') return fallback;

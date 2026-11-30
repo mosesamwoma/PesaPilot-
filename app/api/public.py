@@ -1,4 +1,3 @@
-"""Public-facing API: dashboard sessions, browser imports and the upload form."""
 
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ from typing import Any, Dict, List
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -46,6 +46,10 @@ SESSION_TTL = env_int('PP_SESSION_TTL_SECONDS', 7200, 60, 7200)
 LINK_TTL = env_int('PP_LINK_TTL_SECONDS', 3600, 60, 3600)
 
 _TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{20,200}$')
+SEALED_MESSAGE = (
+    'Your SMS backup is already stored, so uploads are closed. '
+    'Add new transactions on WhatsApp by sending your PIN, a dash and the M-Pesa message.'
+)
 _exchange_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
 _upload_limiter = SlidingWindowLimiter(6, 300, max_keys=4096)
 
@@ -88,7 +92,7 @@ def _db(uid: str | None = None):
 def _import_status(uid: str, import_id: str) -> Dict[str, Any]:
     row = _db(uid)._fetch_one(
         'SELECT id::text AS import_id, status, batches_received, batches_done, '
-        'messages_received, inserted, updated, duplicates, rejected, error '
+        'messages_received, inserted, duplicates, rejected, error '
         'FROM imports WHERE id = %s::uuid AND user_id = %s::uuid',
         (import_id, uid),
         user_id=uid,
@@ -104,15 +108,20 @@ def _owned_import(uid: str, import_id: str) -> Dict[str, Any]:
     return _import_status(uid, import_id)
 
 
-def _error(message: str, code: str) -> HTMLResponse:
+def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{html.escape(code)}</title></head><body><main>'
-        f'<h1>{html.escape(code)}</h1><p>{html.escape(message)}</p>'
-        '</main></body></html>',
-        status_code=400,
+        '<meta name="robots" content="noindex,nofollow">'
+        '<link rel="stylesheet" href="/static/app.css">'
+        f'<title>{html.escape(title)}</title></head><body><main>{body}</main></body></html>',
+        status_code=status,
+        headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'},
     )
+
+
+def _error(message: str, code: str, status: int = 400) -> HTMLResponse:
+    return _page(code, f'<h1>{html.escape(code)}</h1><p>{html.escape(message)}</p>', status)
 
 
 @app.get('/')
@@ -159,7 +168,8 @@ def exchange(payload: ExchangeRequest, request: Request) -> Dict[str, str]:
 def me(uid: str = Depends(require_session)) -> Dict[str, Any]:
     db = _db(uid)
     user = db._fetch_one(
-        'SELECT status, weekly_summary FROM users WHERE id = %s::uuid',
+        'SELECT status, weekly_summary, monthly_summary, import_sealed_at IS NOT NULL AS import_sealed '
+        'FROM users WHERE id = %s::uuid',
         (uid,), user_id=uid,
     )
     totals = db._fetch_one(
@@ -173,6 +183,8 @@ def me(uid: str = Depends(require_session)) -> Dict[str, Any]:
     return {
         'status': user.get('status'),
         'weekly_summary': bool(user.get('weekly_summary')),
+        'monthly_summary': bool(user.get('monthly_summary')),
+        'import_sealed': bool(user.get('import_sealed')),
         'transactions': int(totals.get('transactions') or 0),
         'first_transaction': totals.get('first_transaction'),
         'last_transaction': totals.get('last_transaction'),
@@ -181,14 +193,19 @@ def me(uid: str = Depends(require_session)) -> Dict[str, Any]:
 
 @app.post('/v1/imports')
 def create_import(uid: str = Depends(require_session)) -> Dict[str, Any]:
-    db = _db(uid)
-    if db.transaction_count(uid) >= MAX_IMPORT_MESSAGES:
+    result = _db(uid).begin_import(uid, 'browser', None, 'browser-import', 0, MAX_IMPORT_MESSAGES)
+    outcome = result.get('outcome')
+    if outcome == 'sealed':
+        raise HTTPException(status_code=409, detail=SEALED_MESSAGE)
+    if outcome == 'busy':
+        raise HTTPException(status_code=409, detail='An import is already in progress')
+    if outcome == 'limit':
         raise HTTPException(status_code=413, detail='Import exceeds the transaction limit')
-    import_id = db.create_import(uid, None, '', 0)
-    if not import_id:
+    if outcome != 'ok' or not result.get('import_id'):
         raise HTTPException(status_code=503, detail='Could not start import')
+    audit(uid, 'browser_import_started', role='pp_api')
     return {
-        'import_id': import_id,
+        'import_id': result['import_id'],
         'max_batch_messages': MAX_BATCH_MESSAGES,
         'max_batch_bytes': MAX_BATCH_BYTES,
         'max_import_messages': MAX_IMPORT_MESSAGES,
@@ -199,7 +216,7 @@ def create_import(uid: str = Depends(require_session)) -> Dict[str, Any]:
 def upload_batch(import_id: str, payload: BatchRequest,
                  uid: str = Depends(require_session)) -> Dict[str, str]:
     row = _owned_import(uid, import_id)
-    if row.get('status') not in ('open', 'queued'):
+    if row.get('status') != 'open':
         raise HTTPException(status_code=409, detail='Import is no longer accepting batches')
     if len(payload.messages) > MAX_BATCH_MESSAGES:
         raise HTTPException(status_code=413, detail='Batch too large')
@@ -208,27 +225,22 @@ def upload_batch(import_id: str, payload: BatchRequest,
     normalized, rejected = parse_web_batch(payload.messages)
     if not normalized:
         raise HTTPException(status_code=422, detail='No M-Pesa messages found in this batch')
-    db = _db(uid)
     if int(row.get('messages_received') or 0) + len(normalized) > MAX_IMPORT_MESSAGES:
         raise HTTPException(status_code=413, detail='Import exceeds the transaction limit')
-    if db.transaction_count(uid) + len(normalized) > MAX_IMPORT_MESSAGES:
-        raise HTTPException(status_code=413, detail='Import exceeds the transaction limit')
-    db.append_import_batch(import_id, uid, payload.seq, len(payload.messages), normalized, 0,
-                           rejected=rejected)
+    try:
+        _db(uid).append_import_batch(import_id, uid, payload.seq, len(normalized), normalized, rejected)
+    except Exception as exc:
+        logger.warning('Batch rejected: %s', exc)
+        raise HTTPException(status_code=409, detail='Import is no longer accepting batches') from exc
     return {'status': 'ok'}
 
 
 @app.post('/v1/imports/{import_id}/complete')
 def complete_import(import_id: str, uid: str = Depends(require_session)) -> Dict[str, Any]:
     row = _owned_import(uid, import_id)
-    if row.get('status') in ('done', 'failed'):
-        return row
-    db = _db(uid)
-    db._execute(
-        "UPDATE imports SET status = 'running', updated_at = now() "
-        "WHERE id = %s::uuid AND user_id = %s::uuid AND status IN ('open', 'queued')",
-        (import_id, uid), user_id=uid,
-    )
+    if row.get('status') == 'open':
+        _db(uid).start_import(import_id, uid, 0, 0, 0)
+        audit(uid, 'browser_import_completed', role='pp_api')
     return _import_status(uid, import_id)
 
 
@@ -242,7 +254,7 @@ def export_data(uid: str = Depends(require_session)) -> Response:
     db = _db(uid)
     payload = {
         'profile': db._fetch_one(
-            'SELECT id::text, status, consent_version, consent_at, weekly_summary, created_at '
+            'SELECT id::text, status, consent_version, consent_at, weekly_summary, monthly_summary, created_at '
             'FROM users WHERE id = %s::uuid', (uid,), user_id=uid,
         ),
         'transactions': db._fetch_all(
@@ -289,23 +301,25 @@ def upload_form(token: str, request: Request) -> HTMLResponse:
         return _error('This link is not valid.', 'Invalid link')
     if not _upload_limiter.hit(ip):
         raise too_many(_upload_limiter, ip)
-    uid = _db().resolve_upload_token(hash_token(token), 'upload')
+    uid = _db().peek_link_token(hash_token(token), 'upload')
     if not uid:
         return _error('This link has expired or was already used.', 'Link unavailable')
+    state = _db(uid)._fetch_one(
+        'SELECT import_sealed_at IS NOT NULL AS sealed FROM users WHERE id = %s::uuid', (uid,), user_id=uid,
+    )
+    if state and state.get('sealed'):
+        return _error(SEALED_MESSAGE, 'Uploads are closed', 409)
     safe = html.escape(token)
-    return HTMLResponse(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>PesaPilot- upload</title></head><body><main>'
+    return _page(
+        'PesaPilot- upload',
         '<h1>Upload your SMS backup</h1>'
-        '<p>Choose an XML export from SMS Backup &amp; Restore. Your file is processed on this server '
-        'and never shared with other users.</p>'
+        '<p>Choose the XML export from SMS Backup &amp; Restore. This can only be done once: after it is '
+        'stored, new transactions are added from WhatsApp with your PIN.</p>'
         f'<form method="post" action="/u/{safe}" enctype="multipart/form-data">'
         '<label for="file">SMS XML file</label> '
         '<input id="file" type="file" name="file" accept=".xml,text/xml,application/xml" required> '
         '<button type="submit">Upload</button></form>'
-        f'<p>Maximum size: {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.</p>'
-        '</main></body></html>'
+        f'<p>Maximum size: {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.</p>',
     )
 
 
@@ -317,8 +331,8 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
     if not _upload_limiter.hit(ip):
         raise too_many(_upload_limiter, ip)
     db = _db()
-    uid = db.resolve_upload_token(hash_token(token), 'upload')
-    if not uid or not db.consume_upload_token(hash_token(token), 'upload'):
+    uid = await run_in_threadpool(db.consume_link_token, hash_token(token), 'upload')
+    if not uid:
         return _error('This link has expired or was already used.', 'Link unavailable')
 
     digest = hashlib.sha256()
@@ -330,56 +344,69 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
             break
         total += len(chunk)
         if total > MAX_UPLOAD_BYTES:
-            return _error('The file is too large.', 'File too large')
+            return _error('The file is too large.', 'File too large', 413)
         digest.update(chunk)
         buffer.write(chunk)
     buffer.seek(0)
-
-    user_db = _db(uid)
     file_hash = digest.digest()
-    existing = user_db.find_import_by_hash(uid, file_hash)
-    if existing and existing.get('status') == 'done':
-        return HTMLResponse(
-            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<title>Already uploaded</title></head><body><main>'
-            '<h1>Already uploaded</h1><p>This file was imported before; nothing new was added.</p>'
-            '</main></body></html>'
-        )
 
     try:
-        batches, seen, rejected, duplicates = parse_xml_batches(buffer, MAX_IMPORT_MESSAGES)
+        batches, seen, rejected, duplicates = await run_in_threadpool(
+            parse_xml_batches, buffer, MAX_IMPORT_MESSAGES,
+        )
     except ValueError as exc:
         return _error(str(exc), 'File rejected')
+    if not batches:
+        return _error('No M-Pesa transactions were found in this file. Request a new link and try again.',
+                      'Nothing to import')
 
-    import_id = user_db.create_import(
-        uid, file_hash, (file.filename or 'sms.xml')[:200], total,
-    )
-    if not import_id:
-        return _error('The import could not be started.', 'Server error')
-    for seq, batch in enumerate(batches):
-        user_db.append_import_batch(import_id, uid, seq, len(batch), batch, total)
-    user_db._execute(
-        "UPDATE imports SET status = 'running', messages_received = messages_received + %s, "
-        "rejected = rejected + %s, duplicates = duplicates + %s, updated_at = now() "
-        "WHERE id = %s::uuid AND user_id = %s::uuid",
-        (seen, rejected, duplicates, import_id, uid), user_id=uid,
-    )
+    user_db = _db(uid)
+    try:
+        started = await run_in_threadpool(
+            user_db.begin_import, uid, 'xml', file_hash, (file.filename or 'sms.xml')[:200],
+            total, MAX_IMPORT_MESSAGES,
+        )
+    except Exception as exc:
+        logger.warning('begin_import failed: %s', exc)
+        return _error('The import could not be started. Request a new link and try again.', 'Server error', 500)
+    outcome = started.get('outcome')
+    import_id = started.get('import_id')
+    if outcome == 'sealed':
+        return _error(SEALED_MESSAGE, 'Uploads are closed', 409)
+    if outcome == 'busy':
+        return _error('Another import is already running for your account.', 'Import in progress', 409)
+    if outcome == 'limit':
+        return _error('Your account has reached the transaction limit.', 'Limit reached', 413)
+    if outcome != 'ok' or not import_id:
+        return _error('The import could not be started.', 'Server error', 500)
+
+    def _store() -> None:
+        for seq, batch in enumerate(batches):
+            user_db.append_import_batch(import_id, uid, seq, len(batch), batch)
+        user_db.start_import(import_id, uid, seen, rejected, duplicates)
+
+    try:
+        await run_in_threadpool(_store)
+    except Exception as exc:
+        logger.exception('Storing import batches failed: %s', exc)
+        return _error('The import could not be stored. Request a new link and try again.', 'Server error', 500)
     audit(uid, 'xml_upload', {'bytes': total, 'messages': seen}, role='pp_api')
 
     dashboard_token = secrets.token_hex(32)
-    user_db.issue_upload_token(uid, hash_token(dashboard_token), LINK_TTL, 'dashboard')
-    return HTMLResponse(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Upload complete</title></head><body><main>'
-        f'<h1>Queued {sum(len(b) for b in batches)} transactions</h1>'
-        f'<p>{rejected} messages were skipped and {duplicates} duplicates were merged. '
-        'Processing continues in the background.</p>'
-        f'<p><a href="/#t={html.escape(dashboard_token)}">Open your private dashboard</a></p>'
-        '</main></body></html>'
+    link_state = await run_in_threadpool(
+        user_db.issue_link_token, uid, hash_token(dashboard_token), LINK_TTL, 'dashboard',
     )
+    stored = sum(len(b) for b in batches)
+    body = (
+        f'<h1>Stored {stored} transactions</h1>'
+        f'<p>{rejected} messages were skipped and {duplicates} duplicates were merged. '
+        'Processing finishes in the background; this upload link is now closed for good. '
+        'To add new transactions later, send your PIN, a dash and the M-Pesa message on WhatsApp.</p>'
+    )
+    if link_state == 'ok':
+        body += f'<p><a href="/#t={html.escape(dashboard_token)}">Open your private dashboard</a></p>'
+    return _page('Upload complete', body)
 
 
 def app_factory() -> FastAPI:
-    """Uvicorn factory entry point used by docker compose."""
     return app

@@ -33,6 +33,9 @@ services:
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
       PP_JOIN_CODE: ${PP_JOIN_CODE:?run scripts/gen-secrets.sh}
       PP_JOIN_CODE_TTL_DAYS: ${PP_JOIN_CODE_TTL_DAYS:-30}
+      PP_JOIN_CODE_MAX_USES: ${PP_JOIN_CODE_MAX_USES:-1}
+      PP_ENCRYPTION_KEY: ${PP_ENCRYPTION_KEY:?}
+      PP_HMAC_KEY: ${PP_HMAC_KEY:?}
     networks: [app_net]
 
   api:
@@ -49,6 +52,8 @@ services:
       PP_MAX_TRANSACTIONS_PER_USER: ${PP_MAX_TRANSACTIONS_PER_USER:-100000}
       PP_UPLOAD_MAX_BYTES: ${PP_UPLOAD_MAX_BYTES:-26214400}
       FORWARDED_ALLOW_IPS: 172.30.0.0/24
+    mem_limit: 768m
+    cpus: 1.0
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [edge, app_net]
@@ -78,9 +83,12 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
+      PP_INBOUND_PER_MIN: ${PP_INBOUND_PER_MIN:-20}
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [app_net]
+    mem_limit: 1536m
+    cpus: 2.0
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
       interval: 15s
@@ -102,6 +110,8 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       LLM_MODEL: ${PP_LLM_MODEL:-openai/gpt-oss-20b}
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
+    mem_limit: 1536m
+    cpus: 2.0
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [app_net]
@@ -121,6 +131,8 @@ services:
       BOT_PAIRING_NUMBER: ${BOT_PAIRING_NUMBER:-}
       BOT_OUTBOX_PER_MINUTE: ${BOT_OUTBOX_PER_MINUTE:-20}
       BOT_INBOUND_PER_MINUTE: ${BOT_INBOUND_PER_MINUTE:-10}
+    mem_limit: 512m
+    cpus: 1.0
     volumes:
       - baileys:/data
     depends_on:

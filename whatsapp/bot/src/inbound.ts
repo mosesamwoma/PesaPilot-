@@ -1,4 +1,4 @@
-import { ApiRequestError, type CoreApi } from './api.js';
+import { ApiRequestError, type CoreApi, type ImageReply, type InboundResult } from './api.js';
 import { buildInbound, senderKey, type MessageLike } from './identity.js';
 import { jitter, KeyedQueue, Semaphore, SlidingWindow, sleep } from './limits.js';
 import type { Transport } from './transport.js';
@@ -40,25 +40,27 @@ export class InboundHandler {
     }
     const accepted = this.queue.enqueue(key, () =>
       this.semaphore.run(async () => {
-        let replies: string[];
+        let result: InboundResult;
         try {
-          replies = await this.api.inbound(payload);
+          result = await this.api.inbound(payload);
         } catch (error) {
           const status = error instanceof ApiRequestError ? error.status : 0;
           this.log(`inbound call failed (status ${status})`);
-          if (status === 0 || status >= 500) {
-            await this.deliver(payload.reply_jid, message, ['The service is busy right now. Please try again in a minute.']);
+          if (status === 429) {
+            await this.deliver(payload.reply_jid, message, ['You are sending messages too quickly. Please wait a minute.'], []);
+          } else if (status === 0 || status >= 500) {
+            await this.deliver(payload.reply_jid, message, ['The service is busy right now. Please try again in a minute.'], []);
           }
           return;
         }
-        await this.deliver(payload.reply_jid, message, replies);
+        await this.deliver(payload.reply_jid, message, result.replies, result.images);
       }),
     );
     if (!accepted) this.dropped += 1;
   }
 
-  private async deliver(jid: string, message: MessageLike, replies: string[]): Promise<void> {
-    if (replies.length === 0 || !this.transport.isConnected()) return;
+  private async deliver(jid: string, message: MessageLike, replies: string[], images: ImageReply[]): Promise<void> {
+    if ((replies.length === 0 && images.length === 0) || !this.transport.isConnected()) return;
     try {
       await this.transport.markRead(message.id, message.remoteJid);
     } catch {
@@ -72,6 +74,17 @@ export class InboundHandler {
         await this.transport.typing(jid, false);
       } catch (error) {
         this.log(`reply failed: ${(error as Error).message}`);
+        return;
+      }
+    }
+    for (const image of images) {
+      try {
+        await this.transport.typing(jid, true);
+        await this.wait(jitter(400, 1200, this.random));
+        await this.transport.sendImage(jid, image.png, image.caption);
+        await this.transport.typing(jid, false);
+      } catch (error) {
+        this.log(`image reply failed: ${(error as Error).message}`);
         return;
       }
     }

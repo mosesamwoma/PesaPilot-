@@ -1,23 +1,19 @@
-"""Streaming SMS-XML ingest for the token-gated upload page.
-
-The parsing rules are deliberately delegated to ``MpesaParser`` so a file
-upload classifies transactions exactly like the SMS path.  This module only
-batches the records and validates them against the database constraints.
-"""
 
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 from lxml import etree
 
 from src.constants import INCOME_TYPES, SPENDING_TYPES
 from src.parse_sms import MpesaParser
-from src.timeutil import from_epoch_ms
+from src.timeutil import now_nairobi
 
 BATCH_SIZE = 250
+MAX_BODY_CHARS = 2000
+EARLIEST = datetime(2007, 1, 1)
 
 _TX_ID_RE = re.compile(r'^[A-Z0-9]{10}$')
 _CATEGORY_RE = re.compile(r'^[a-z]{3,20}$')
@@ -78,7 +74,12 @@ def _normalize(record: Dict[str, Any]) -> Dict[str, Any] | None:
         except (TypeError, ValueError):
             pass
 
-    timestamp = _iso_timestamp(record.get('timestamp') or record.get('readable_date'))
+    raw_timestamp = record.get('timestamp') or record.get('readable_date')
+    if isinstance(raw_timestamp, datetime):
+        naive = raw_timestamp.replace(tzinfo=None)
+        if naive < EARLIEST or naive > now_nairobi() + timedelta(days=1):
+            return None
+    timestamp = _iso_timestamp(raw_timestamp)
     if timestamp is None:
         return None
 
@@ -102,7 +103,6 @@ def _normalize(record: Dict[str, Any]) -> Dict[str, Any] | None:
 
 def parse_web_batch(messages: List[Dict[str, Any]],
                     parser: Optional[MpesaParser] = None) -> Tuple[List[Dict[str, Any]], int]:
-    """Normalize the browser's ``{t, b}`` SMS records using the shared parser."""
     parser = parser or MpesaParser()
     normalized: List[Dict[str, Any]] = []
     rejected = 0
@@ -118,9 +118,9 @@ def parse_web_batch(messages: List[Dict[str, Any]],
         if record is None:
             rejected += 1
             continue
-        occurred = from_epoch_ms(item.get('t'))
-        if occurred is not None:
-            record['timestamp'] = occurred.isoformat()
+        raw_t = item.get('t')
+        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) and raw_t > 0:
+            record['timestamp'] = parser._parse_timestamp(str(int(raw_t)), '', body)
         result = _normalize(record)
         if result is None:
             rejected += 1
@@ -129,38 +129,23 @@ def parse_web_batch(messages: List[Dict[str, Any]],
     return normalized, rejected
 
 
-def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[List[Dict[str, Any]]], int, int, int]:
-    """Return (batches, messages_seen, rejected, duplicates)."""
-    parser = MpesaParser()
-    records: Dict[str, Dict[str, Any]] = {}
-    messages_seen = 0
-    rejected = 0
-    duplicates = 0
-
-    context = etree.iterparse(
-        fileobj,
-        events=('end',),
-        tag='sms',
-        recover=True,
-        resolve_entities=False,
-        no_network=True,
-        load_dtd=False,
-        huge_tree=False,
-    )
+def _consume(context, parser: MpesaParser, records: Dict[str, Dict[str, Any]], counters: List[int]) -> None:
     for _, elem in context:
         try:
             if not parser._is_inbound_mpesa(elem):
                 continue
-            messages_seen += 1
-            parsed = parser._parse_sms(elem)
-            normalized = _normalize(parsed or {})
+            counters[0] += 1
+            if len(elem.get('body') or '') > MAX_BODY_CHARS:
+                counters[1] += 1
+                continue
+            normalized = _normalize(parser._parse_sms(elem) or {})
             if normalized is None:
-                rejected += 1
+                counters[1] += 1
                 continue
             tx_id = normalized['transaction_id']
             previous = records.get(tx_id)
             if previous is not None:
-                duplicates += 1
+                counters[2] += 1
                 if previous.get('balance') is None and normalized.get('balance') is not None:
                     records[tx_id] = normalized
                 continue
@@ -172,6 +157,27 @@ def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[Li
                 if parent is None:
                     break
                 del parent[0]
+
+
+def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[List[Dict[str, Any]]], int, int, int]:
+    parser = MpesaParser()
+    records: Dict[str, Dict[str, Any]] = {}
+    counters = [0, 0, 0]
+    context = etree.iterparse(
+        fileobj,
+        events=('end',),
+        tag='sms',
+        recover=True,
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        huge_tree=False,
+    )
+    try:
+        _consume(context, parser, records, counters)
+    except etree.LxmlError as exc:
+        raise ValueError('That file is not a valid SMS backup XML.') from exc
+    messages_seen, rejected, duplicates = counters
 
     ordered = sorted(records.values(), key=lambda row: (row['timestamp'], row['transaction_id']))
     if len(ordered) > max_transactions:

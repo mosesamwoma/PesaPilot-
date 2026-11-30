@@ -30,7 +30,7 @@ function message(title: string, text: string, isError = false): void {
 }
 
 function takeToken(): string | null {
-  const match = /^#t=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+  const match = /^#t=([A-Za-z0-9_-]{20,200})$/.exec(window.location.hash);
   window.history.replaceState(null, '', window.location.pathname);
   return match?.[1] ?? null;
 }
@@ -142,12 +142,15 @@ function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
       status.textContent = '';
       bar.hidden = true;
       const ok = outcome.status === 'done';
+      if (ok) drop.hidden = true;
       result.replaceChildren(
         h('p', { class: ok ? 'ok' : 'error' }, ok ? 'Import finished.' : 'Import failed.'),
         h('dl', {}, h('dt', {}, 'New transactions'), h('dd', {}, formatCount(outcome.inserted)),
-          h('dt', {}, 'Already stored'), h('dd', {}, formatCount(outcome.duplicates + outcome.updated)),
+          h('dt', {}, 'Already stored'), h('dd', {}, formatCount(outcome.duplicates)),
           h('dt', {}, 'Skipped messages'), h('dd', {}, formatCount(outcome.rejected))),
-        h('p', {}, 'Go back to WhatsApp and send "summary".'),
+        h('p', {}, ok
+          ? 'Uploads are now closed. Go back to WhatsApp and send "today". To add new transactions later, send your PIN, a dash and the M-Pesa message.'
+          : 'Nothing was locked. Send "upload" on WhatsApp for a fresh link and try again.'),
       );
       await refresh();
     } catch (error) {
@@ -169,6 +172,11 @@ function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
     void handle(event.dataTransfer?.files?.[0]);
   });
   return card;
+}
+
+function sealedCard(): HTMLElement {
+  return h('section', { class: 'card' }, h('h2', {}, 'History already stored'),
+    h('p', {}, 'Your SMS backup is stored and uploads are closed. To add a new transaction, send your PIN, a dash and the M-Pesa message on WhatsApp, for example 1234-UFMD8OKA9Z Confirmed. Then delete that message from the chat.'));
 }
 
 function accountCard(api: ApiClient): HTMLElement {
@@ -225,14 +233,21 @@ async function main(): Promise<void> {
   }
 
   const holder = h('div');
+  const importHolder = h('div');
+  let rendered = false;
   const refresh = async () => {
     try {
-      holder.replaceChildren(summaryCard(await api.me()));
+      const me = await api.me();
+      holder.replaceChildren(summaryCard(me));
+      if (!rendered) {
+        rendered = true;
+        importHolder.replaceChildren(me.import_sealed ? sealedCard() : importCard(api, refresh));
+      }
     } catch (error) {
       holder.replaceChildren(h('p', { class: 'error' }, explain(error)));
     }
   };
-  replaceApp(heading(), holder, importCard(api, refresh), accountCard(api));
+  replaceApp(heading(), holder, importHolder, accountCard(api));
   await refresh();
 }
 

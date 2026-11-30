@@ -1,4 +1,3 @@
-"""Shared runtime configuration for the API and worker processes."""
 
 from __future__ import annotations
 
@@ -34,7 +33,6 @@ def public_base_url() -> str:
 
 
 def database(role: str | None = None):
-    """Return a shared PostgresDB pool for the requested runtime role."""
     from src.database import PostgresDB
 
     resolved = role or env('PP_DB_ROLE', 'pp_worker')

@@ -96,16 +96,12 @@ class MpesaAnalyzer:
         elif user_id is not None:
             self.db = PostgresDB(user_id=user_id)
         else:
-            # Local Streamlit/dev path only. API services always pass a user.
-            self.db = PostgresDB()
-            if self.db.get_user() is None:
-                self.db.ensure_local_user()
+            raise ValueError('MpesaAnalyzer needs a database handle or a user_id')
         self.groq = GroqClient(cache_namespace=self.db.get_user() or 'anon')
         self._cache: Dict = {}
         self._cache_lock = threading.RLock()
 
     def _cache_key(self, name: str) -> str:
-        """Namespace every cache entry by user and by the last completed ingest."""
         uid = self.db.get_user() or 'anon'
         stamp = 'none'
         get_stamp = getattr(self.db, 'get_ingest_stamp', None)

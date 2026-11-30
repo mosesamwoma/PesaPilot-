@@ -1,4 +1,3 @@
-"""Shared authentication, rate limiting and analyzer helpers for the APIs."""
 
 from __future__ import annotations
 
@@ -53,7 +52,6 @@ def too_many(limiter: SlidingWindowLimiter, key: str) -> HTTPException:
 
 
 def clip(text: object, limit: int = 3400) -> str:
-    """Fit a message into the outbox body column."""
     return str(text or '').strip()[:limit]
 
 
@@ -66,7 +64,6 @@ def unauthorized() -> HTTPException:
 
 
 def resolve_session(token: str, role: str = 'pp_api') -> Optional[str]:
-    """Resolve a dashboard session token without exposing the token to SQL."""
     row = database(role)._fetch_one(
         'SELECT app.resolve_session(%s::bytea, %s)::text AS user_id',
         (hash_token(token), SESSION_TTL_SECONDS),
@@ -79,7 +76,6 @@ def require_session(request: Request) -> str:
     token = extract_token(request.headers)
     if not token:
         raise unauthorized()
-    # Never use the raw token as a dict key; it would sit in process memory.
     bucket = hashlib.sha256(token.encode('utf-8')).hexdigest()[:32]
     if not _request_limiter.hit(bucket):
         raise too_many(_request_limiter, bucket)
@@ -120,7 +116,6 @@ def require_internal(request: Request) -> None:
 
 @functools.lru_cache(maxsize=256)
 def analyzer_for(user_id: str, role: str = 'pp_worker') -> MpesaAnalyzer:
-    """One analyzer per user, all sharing the process-wide connection pool."""
     db = database(role).for_user(user_id)
     return MpesaAnalyzer(db=db, user_id=user_id)
 
@@ -138,7 +133,6 @@ def audit(user_id: Optional[str], event: str, meta: Optional[Dict] = None,
 
 
 class HostGuardMiddleware:
-    """Reject unexpected Host headers when PP_ALLOWED_HOSTS is configured."""
 
     def __init__(self, asgi_app):
         self.asgi_app = asgi_app
@@ -168,7 +162,6 @@ class HostGuardMiddleware:
 
 
 class BodyLimitMiddleware:
-    """Reject oversized bodies before they reach the application."""
 
     def __init__(self, asgi_app, default_bytes: int, upload_bytes: int):
         self.asgi_app = asgi_app
@@ -223,13 +216,11 @@ class BodyLimitMiddleware:
         except ValueError as exc:
             if str(exc) != 'body too large':
                 raise
-            # The response may already have started; there is nothing safe to do then.
             if not scope.get('_pp_response_started'):
                 await self._reject(send, 413, 'Request body too large')
 
 
 class SecurityHeadersMiddleware:
-    """ASGI middleware adding hardening headers to every HTTP response."""
 
     def __init__(self, asgi_app):
         self.asgi_app = asgi_app
@@ -245,6 +236,11 @@ class SecurityHeadersMiddleware:
                 headers = list(message.get('headers', []))
                 extra = {
                     b'x-content-type-options': b'nosniff',
+                    b'x-frame-options': b'DENY',
+                    b'permissions-policy': b'camera=(), microphone=(), geolocation=(), payment=()',
+                    b'cross-origin-opener-policy': b'same-origin',
+                    b'cross-origin-resource-policy': b'same-origin',
+                    b'strict-transport-security': b'max-age=63072000; includeSubDomains',
                     b'cache-control': b'no-store',
                     b'referrer-policy': b'no-referrer',
                     b'content-security-policy': (

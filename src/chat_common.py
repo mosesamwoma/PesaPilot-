@@ -120,7 +120,7 @@ CATEGORY_SYNONYMS: Dict[str, List[str]] = {
     'other': ['other', 'miscellaneous', 'misc'],
 }
 
-HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
+HELP_SECTIONS = """🤖 **PesaPilot- - Your AI Financial Assistant**
 
 **CHARTS** (describe what you want, in your own words; I pick the best chart if you don't name one):
   • "Pie chart of my spending by category last month"
@@ -179,8 +179,14 @@ def help_text(dashboard: bool = False) -> str:
         )
     return HELP_SECTIONS.format(
         manual_sms=(
-            "\n**MANUAL SMS**:\n"
-            "  • PIN-PASTE_SMS_HERE (e.g., 1234-UFMD8OKA...)\n"
+            "\n**ADD A TRANSACTION** (the only way to add data after your one-time upload):\n"
+            "  • Send your PIN, a dash, then the full M-Pesa message, e.g. 1234-UFMD8OKA9Z Confirmed...\n"
+            "  • Then delete that message from this chat, it contains your PIN\n"
+            "\n**ACCOUNT**:\n"
+            "  • \"Upload\" → one-time private link for your SMS backup (closes once stored)\n"
+            "  • \"Dashboard\" → private web dashboard link\n"
+            "  • \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
+            "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
         ),
         anomaly_page="",
         budget_tail="  • I'll proactively ping you here if you get close to or go over\n",
@@ -301,7 +307,7 @@ def period_label(days: Optional[int]) -> str:
 def daily_summary_text(summary: Dict, manual_sms_hint: bool = True) -> str:
     if not summary or summary.get('total_transactions', 0) == 0:
         hint = (
-            "Start tracking by sending M-Pesa SMS or manual entry: PIN-SMS_CONTENT"
+            "Add a transaction by sending your PIN, a dash and the M-Pesa message: 1234-UFMD8OKA9Z Confirmed..."
             if manual_sms_hint else "Start tracking by adding M-Pesa transactions."
         )
         return f"No transactions recorded today.\n\n{hint}"

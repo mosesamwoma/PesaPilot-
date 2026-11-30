@@ -30,11 +30,16 @@ export function extractText(message: WAMessage): string {
   return '';
 }
 
+export function toWhatsAppText(text: string): string {
+  return text.replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
+}
+
 export class WhatsAppConnection implements Transport {
   private sock: WASocket | null = null;
   private connected = false;
   private stopping = false;
   private attempts = 0;
+  private generation = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -69,11 +74,27 @@ export class WhatsAppConnection implements Transport {
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
     });
+    const previous = this.sock;
+    this.generation += 1;
+    const generation = this.generation;
     this.sock = sock;
-    sock.ev.on('creds.update', saveCreds);
+    if (previous !== null) {
+      try {
+        previous.ev.removeAllListeners('connection.update');
+        previous.ev.removeAllListeners('messages.upsert');
+        previous.ev.removeAllListeners('creds.update');
+        previous.end(undefined);
+      } catch {
+        this.log('could not clean up the previous socket');
+      }
+    }
+    sock.ev.on('creds.update', () => {
+      if (generation === this.generation) void saveCreds();
+    });
 
     let pairingRequested = false;
     sock.ev.on('connection.update', async (update) => {
+      if (generation !== this.generation) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr && this.config.pairingNumber && !pairingRequested && !state.creds.registered) {
@@ -110,6 +131,7 @@ export class WhatsAppConnection implements Transport {
         const delay = Math.min(RECONNECT_BASE_MS * 2 ** this.attempts, RECONNECT_MAX_MS);
         this.attempts += 1;
         this.log(`disconnected (status ${status ?? 'unknown'}); reconnecting in ${Math.round(delay / 1000)}s`);
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => {
           this.start().catch((error) => {
             this.log(`reconnect failed: ${(error as Error).message}`);
@@ -120,7 +142,7 @@ export class WhatsAppConnection implements Transport {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify') return;
+      if (type !== 'notify' || generation !== this.generation) return;
       for (const message of messages) {
         const key = message.key;
         if (!key?.id || !key.remoteJid) continue;
@@ -145,7 +167,12 @@ export class WhatsAppConnection implements Transport {
 
   async sendText(jid: string, text: string): Promise<void> {
     if (!this.sock || !this.connected) throw new Error('not connected');
-    await this.sock.sendMessage(jid, { text });
+    await this.sock.sendMessage(jid, { text: toWhatsAppText(text) });
+  }
+
+  async sendImage(jid: string, png: Buffer, caption: string): Promise<void> {
+    if (!this.sock || !this.connected) throw new Error('not connected');
+    await this.sock.sendMessage(jid, { image: png, caption: toWhatsAppText(caption) });
   }
 
   async typing(jid: string, on: boolean): Promise<void> {

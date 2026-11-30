@@ -6,12 +6,12 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -36,9 +36,9 @@ try:
     psycopg2.extensions.register_type(_DEC2FLOAT)
     _HAS_PSYCOPG2 = True
 except ImportError:
-    psycopg2 = None  # type: ignore[assignment]
-    pg_pool = None  # type: ignore[assignment]
-    RealDictCursor = None  # type: ignore[assignment]
+    psycopg2 = None
+    pg_pool = None
+    RealDictCursor = None
     _HAS_PSYCOPG2 = False
 
 try:
@@ -48,9 +48,9 @@ try:
 
     _HAS_PSYCOPG3 = True
 except ImportError:
-    psycopg = None  # type: ignore[assignment]
-    dict_row = None  # type: ignore[assignment]
-    ConnectionPool = None  # type: ignore[assignment]
+    psycopg = None
+    dict_row = None
+    ConnectionPool = None
     _HAS_PSYCOPG3 = False
 
 load_dotenv()
@@ -197,7 +197,6 @@ def _context_signature(user_id: str) -> Optional[str]:
 
 
 def _pg_connection_kwargs() -> Dict[str, Any]:
-    """Resolve PostgreSQL connection settings supporting both PP_* and POSTGRES_* env vars."""
     host_setting = (os.getenv('PP_DB_HOST') or os.getenv('POSTGRES_HOST') or 'auto').strip()
     if host_setting.lower() == 'auto' or not host_setting:
         host = _detect_postgres_host()
@@ -248,7 +247,10 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
         'host': host,
         'port': port,
         'connect_timeout': 10,
-        'options': '-c search_path=app,pg_catalog,public',
+        'options': (
+            '-c search_path=app,pg_catalog,pg_temp -c statement_timeout=60000 '
+            '-c lock_timeout=15000 -c idle_in_transaction_session_timeout=30000'
+        ),
     }
     if sslmode:
         kwargs['sslmode'] = sslmode
@@ -297,7 +299,8 @@ def _summarize(df: pd.DataFrame, fallback_balance: float) -> Dict:
 
 
 def _period_bounds_nairobi(period: str, now: Optional[datetime] = None) -> tuple[datetime, datetime]:
-    local = (now or datetime.now(timezone.utc)).astimezone(NAIROBI)
+    moment = now or datetime.now(timezone.utc)
+    local = moment.replace(tzinfo=NAIROBI) if moment.tzinfo is None else moment.astimezone(NAIROBI)
     day_start = datetime(local.year, local.month, local.day, tzinfo=NAIROBI)
     if period == 'weekly':
         start = day_start - timedelta(days=day_start.weekday())
@@ -308,7 +311,6 @@ def _period_bounds_nairobi(period: str, now: Optional[datetime] = None) -> tuple
 
 
 class PostgresDB:
-    """PostgreSQL adapter aligned with the multi-user `app` schema and RLS."""
 
     def __init__(self, user_id: Optional[str] = None):
         if not _HAS_PSYCOPG2 and not _HAS_PSYCOPG3:
@@ -323,6 +325,8 @@ class PostgresDB:
         conn_kwargs = _pg_connection_kwargs()
         self._db_user = str(conn_kwargs['user'])
         self._owns_pool = True
+        self._pool_size = 10
+        self._gate = threading.BoundedSemaphore(self._pool_size)
         try:
             if _HAS_PSYCOPG2:
                 self._backend = 'psycopg2'
@@ -380,16 +384,13 @@ class PostgresDB:
             logger.error(f"Error closing connection pool: {e}")
 
     def for_user(self, user_id: Optional[str]) -> "PostgresDB":
-        """Return a lightweight view over the same pool, pinned to one user.
-
-        This lets per-request analyzers share one connection pool instead of
-        opening a new pool (and new connections) for every WhatsApp message.
-        """
         clone = object.__new__(PostgresDB)
         clone._pool = self._pool
         clone._backend = self._backend
         clone._db_user = self._db_user
         clone._owns_pool = False
+        clone._pool_size = self._pool_size
+        clone._gate = self._gate
         clone._default_user_id = str(uuid.UUID(str(user_id))) if user_id else None
         clone._user_id_override = ContextVar(
             f'postgres_user_id_{id(clone)}', default=None,
@@ -400,18 +401,32 @@ class PostgresDB:
         return clone
 
     def _borrow(self):
-        return self._pool.getconn()
+        if not self._gate.acquire(timeout=20):
+            raise RuntimeError('database pool is saturated')
+        try:
+            return self._pool.getconn()
+        except Exception:
+            self._gate.release()
+            raise
 
     def _give_back(self, conn) -> None:
-        self._pool.putconn(conn)
+        try:
+            self._pool.putconn(conn)
+        finally:
+            self._gate.release()
+
+    @staticmethod
+    def _safe_rollback(conn) -> None:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
 
     def _apply_context(self, cur, user_id: Optional[str], readonly: bool = False,
                        enforce_rls_role: bool = False, query_role: bool = False) -> None:
         if readonly:
             cur.execute(f"SET LOCAL statement_timeout = {_QUERY_TIMEOUT_MS}")
 
-        # The context must be signed before we drop to pp_query: that role is
-        # deliberately not allowed to call set_user_context itself.
         if user_id:
             signature = _context_signature(user_id)
             if signature is None:
@@ -454,7 +469,7 @@ class PostgresDB:
             conn.commit()
             return [_serialize_row(dict(r)) for r in rows]
         except Exception:
-            conn.rollback()
+            self._safe_rollback(conn)
             raise
         finally:
             if self._backend == 'psycopg2' and readonly:
@@ -479,7 +494,7 @@ class PostgresDB:
             conn.commit()
             return _serialize_row(dict(row)) if row else None
         except Exception:
-            conn.rollback()
+            self._safe_rollback(conn)
             raise
         finally:
             self._give_back(conn)
@@ -495,7 +510,7 @@ class PostgresDB:
             conn.commit()
             return int(count or 0)
         except Exception:
-            conn.rollback()
+            self._safe_rollback(conn)
             raise
         finally:
             self._give_back(conn)
@@ -508,74 +523,6 @@ class PostgresDB:
             logger.error(f"Database ping failed: {e}")
             return False
 
-    def list_users(self) -> List[Dict]:
-        """List users and their per-user transaction counts (requires pp_worker/owner/superuser)."""
-        try:
-            users = self._fetch_all(
-                "SELECT id, wa_jid_enc, status, weekly_summary, created_at, last_seen_at "
-                "FROM users ORDER BY created_at ASC",
-                user_id=None,
-            )
-        except Exception as e:
-            logger.error(f"list_users failed: {e}")
-            return []
-        for u in users:
-            uid = u['id']
-            try:
-                cnt = self._fetch_one(
-                    "SELECT count(*) AS n FROM transactions WHERE user_id = %s::uuid",
-                    (uid,),
-                    user_id=uid,
-                )
-                u['transactions'] = int(cnt['n']) if cnt else 0
-            except Exception:
-                u['transactions'] = 0
-        return users
-
-    def ensure_local_user(self, label: str = 'local-dashboard') -> str:
-        """Find or create an active local test user safely under an advisory lock."""
-        conn = self._borrow()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_advisory_xact_lock(7002)")
-                cur.execute("SELECT id FROM users WHERE wa_jid_enc = %s ORDER BY created_at ASC LIMIT 1", (label,))
-                row = cur.fetchone()
-                if row:
-                    uid = row['id'] if isinstance(row, dict) else row[0]
-                    conn.commit()
-                    self._default_user_id = str(uid)
-                    self.user_id = self._default_user_id
-                    return self._default_user_id
-                cur.execute(
-                    "INSERT INTO users (wa_jid_enc, status, consent_version, consent_at) "
-                    "VALUES (%s, 'active', 'local-dev', now()) RETURNING id",
-                    (label,),
-                )
-                row = cur.fetchone()
-                uid = row['id'] if isinstance(row, dict) else row[0]
-            conn.commit()
-            self._default_user_id = str(uid)
-            self.user_id = self._default_user_id
-            return self._default_user_id
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            self._give_back(conn)
-
-    def delete_user_data(self) -> bool:
-        if not self.user_id:
-            return False
-        try:
-            row = self._fetch_one("SELECT delete_current_user() AS ok", user_id=self.user_id)
-            ok = bool(row and row.get('ok'))
-            if ok:
-                self.user_id = None
-            return ok
-        except Exception as e:
-            logger.error(f"delete_user_data failed: {e}")
-            return False
-
     def _active_user_id(self) -> Optional[str]:
         return self.user_id
 
@@ -584,8 +531,9 @@ class PostgresDB:
                             count_inserts_only: bool = False) -> int:
         if df.empty:
             return 0
-        user_id = self.user_id or self.ensure_local_user()
-        self.user_id = user_id
+        user_id = self.user_id
+        if not user_id:
+            raise RuntimeError('insert_transactions requires a user context')
 
         records = df.astype(object).where(pd.notnull(df), None).to_dict(orient='records')
         prepared: list[tuple] = []
@@ -1102,7 +1050,7 @@ class PostgresDB:
         uid = self._active_user_id()
         if not uid:
             return []
-        now = now_nairobi()
+        now = datetime.now(timezone.utc)
         week_start, week_end = _period_bounds_nairobi('weekly', now)
         month_start, month_end = _period_bounds_nairobi('monthly', now)
         sql = """
@@ -1192,13 +1140,12 @@ Columns:
 
 
     def get_ingest_stamp(self) -> str:
-        """Cheap cache invalidation key: the last completed import for this user."""
         if not self.user_id:
             return 'none'
         try:
             row = self._fetch_one(
-                "SELECT coalesce(to_char(max(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.MS'), 'none') AS stamp "
-                "FROM imports WHERE user_id = %s::uuid AND status IN ('done', 'closed')",
+                "SELECT coalesce(to_char(last_ingest_at, 'YYYY-MM-DD\"T\"HH24:MI:SS.US'), 'none') AS stamp "
+                "FROM users WHERE id = %s::uuid",
                 (self.user_id,),
             )
             return str(row['stamp']) if row else 'none'
@@ -1293,7 +1240,7 @@ Columns:
         params: list[Any] = [self.user_id]
         if days:
             sql += " AND occurred_at >= %s"
-            params.append(since_nairobi(days))
+            params.append(_aware_nairobi(since_nairobi(days)))
         sql += " ORDER BY occurred_at DESC, created_at DESC"
         if limit:
             sql += " LIMIT %s"
@@ -1357,47 +1304,61 @@ Columns:
             return 0
 
 
-    # ------------------------------------------------------------------
-    # Multi-user onboarding, staged XML imports and outbox helpers
-    # ------------------------------------------------------------------
-
     def get_user_row(self, user_id: Optional[str] = None) -> Optional[Dict]:
-        """Service-side user lookup.  Callers must already trust `user_id`."""
         uid = str(uuid.UUID(str(user_id or self.user_id or ''))) if (user_id or self.user_id) else None
         if not uid:
             return None
         return self._fetch_one(
-            "SELECT id::text, wa_jid_enc, status, consent_version, consent_at, weekly_summary, "
-            "pending_action, pending_action_expires, pending_command, pin_hash, "
-            "pin_verified_until, pin_failed_count, pin_locked_until, "
-            "llm_used_on, llm_used_count, last_ingest_at, created_at "
+            "SELECT id::text AS id, wa_jid_enc, status, consent_version, consent_at, weekly_summary, "
+            "monthly_summary, pin_hash, pin_failed_count, "
+            "coalesce(pin_verified_until > now(), false) AS pin_verified, "
+            "coalesce(pin_locked_until > now(), false) AS pin_locked, "
+            "CASE WHEN pending_command_expires > now() THEN pending_command END AS pending_command, "
+            "coalesce(pending_action = 'delete' AND pending_action_expires > now(), false) AS delete_pending, "
+            "import_sealed_at IS NOT NULL AS import_sealed, last_ingest_at, created_at "
             "FROM users WHERE id = %s::uuid",
             (uid,),
             user_id=None,
         )
 
-    def identify(self, hashes: List[bytes], jid_enc: str,
-                 create: bool, max_users: int) -> Optional[Dict]:
+    def identify(self, hashes: List[bytes], jid_enc: str) -> Optional[Dict]:
         if not hashes:
             return None
         return self._fetch_one(
-            "SELECT user_id::text AS user_id, status, created, closed "
-            "FROM app.identify_user(%s::bytea[], %s, %s, %s)",
-            (hashes, jid_enc, bool(create), int(max_users)),
+            "SELECT out_user_id::text AS user_id, out_status AS status FROM app.identify_user(%s::bytea[], %s)",
+            (hashes, jid_enc),
             user_id=None,
         )
 
-    def set_pending_command(self, user_id: str, command: Optional[str]) -> bool:
+    def register(self, hashes: List[bytes], jid_enc: str, code: str,
+                 signups_open: bool, max_users: int) -> Optional[Dict]:
+        if not hashes:
+            return None
+        return self._fetch_one(
+            "SELECT out_user_id::text AS user_id, out_outcome AS outcome "
+            "FROM app.register_user(%s::bytea[], %s, %s, %s, %s)",
+            (hashes, jid_enc, code[:128], bool(signups_open), int(max_users)),
+            user_id=None,
+        )
+
+    def set_pending_command(self, user_id: str, command: Optional[str], ttl_minutes: int = 10) -> bool:
+        if command is None:
+            return self._execute(
+                "UPDATE users SET pending_command = NULL, pending_command_expires = NULL WHERE id = %s::uuid",
+                (user_id,), user_id=None,
+            ) > 0
         return self._execute(
-            "UPDATE users SET pending_command = %s WHERE id = %s::uuid",
-            (command, user_id),
+            "UPDATE users SET pending_command = %s, "
+            "pending_command_expires = now() + make_interval(mins => %s) WHERE id = %s::uuid",
+            (command[:700], max(1, min(int(ttl_minutes), 10080)), user_id),
             user_id=None,
         ) > 0
 
     def set_delete_pending(self, user_id: str, minutes: int) -> bool:
         return self._execute(
             "UPDATE users SET pending_action = 'delete', "
-            "pending_action_expires = now() + make_interval(mins => %s), pending_command = NULL "
+            "pending_action_expires = now() + make_interval(mins => %s), "
+            "pending_command = NULL, pending_command_expires = NULL "
             "WHERE id = %s::uuid AND status = 'active'",
             (max(1, min(minutes, 30)), user_id),
             user_id=None,
@@ -1406,7 +1367,7 @@ Columns:
     def clear_pending(self, user_id: str) -> bool:
         return self._execute(
             "UPDATE users SET pending_action = NULL, pending_action_expires = NULL, "
-            "pending_command = NULL WHERE id = %s::uuid",
+            "pending_command = NULL, pending_command_expires = NULL WHERE id = %s::uuid",
             (user_id,),
             user_id=None,
         ) > 0
@@ -1415,30 +1376,40 @@ Columns:
         return self._execute(
             "UPDATE users SET status = 'active', pin_hash = %s, consent_version = %s, "
             "consent_at = now(), pending_action = NULL, pending_action_expires = NULL, "
-            "pending_command = NULL, pin_failed_count = 0, pin_locked_until = NULL, "
-            "pin_verified_until = NULL, last_seen_at = now() "
-            "WHERE id = %s::uuid AND status IN ('pending', 'pending_consent')",
+            "pending_command = NULL, pending_command_expires = NULL, pin_failed_count = 0, "
+            "pin_locked_until = NULL, pin_verified_until = NULL, last_seen_at = now() "
+            "WHERE id = %s::uuid AND status = 'pending_consent'",
             (pin_hash, consent_version[:60], user_id),
             user_id=None,
         ) > 0
 
     def set_pin(self, user_id: str, pin_hash: str) -> bool:
         return self._execute(
-            "UPDATE users SET pin_hash = %s, pending_command = NULL, pin_failed_count = 0, "
-            "pin_locked_until = NULL, pin_verified_until = NULL, "
-            "last_seen_at = now() "
+            "UPDATE users SET pin_hash = %s, pending_command = NULL, pending_command_expires = NULL, "
+            "pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL, last_seen_at = now() "
             "WHERE id = %s::uuid AND status = 'active'",
             (pin_hash, user_id),
             user_id=None,
         ) > 0
 
-    def record_pin_attempt(self, user_id: str, success: bool, lock_seconds: int = 900) -> bool:
+    def set_summary_flag(self, user_id: str, kind: str, enabled: bool) -> bool:
+        column = {'weekly': 'weekly_summary', 'monthly': 'monthly_summary'}.get(kind)
+        if column is None:
+            return False
+        return self._execute(
+            f"UPDATE users SET {column} = %s WHERE id = %s::uuid AND status = 'active'",
+            (bool(enabled), user_id),
+            user_id=None,
+        ) > 0
+
+    def record_pin_attempt(self, user_id: str, success: bool, lock_seconds: int = 900,
+                           extend: bool = True) -> str:
         row = self._fetch_one(
-            "SELECT app.pin_attempt(%s::uuid, %s, %s) AS ok",
-            (user_id, bool(success), max(60, min(int(lock_seconds), 3600))),
+            "SELECT app.pin_attempt(%s::uuid, %s, %s, %s) AS result",
+            (user_id, bool(success), max(60, min(int(lock_seconds), 3600)), bool(extend)),
             user_id=user_id,
         )
-        return bool(row and row.get('ok'))
+        return str(row['result']) if row else 'locked'
 
     def clear_pin_verification(self, user_id: str) -> None:
         self._execute(
@@ -1447,24 +1418,8 @@ Columns:
         )
 
     def delete_user(self, user_id: str) -> bool:
-        row = self._fetch_one(
-            "SELECT app.delete_current_user() AS deleted",
-            (),
-            user_id=user_id,
-        )
+        row = self._fetch_one("SELECT app.delete_current_user() AS deleted", (), user_id=user_id)
         return bool(row and row.get('deleted'))
-
-    def consume_join_code(self, code: str) -> bool:
-        code = str(code).strip()[:128]
-        for candidate in dict.fromkeys((code, code.upper())):
-            row = self._fetch_one(
-                "SELECT app.consume_join_code(%s) AS ok",
-                (candidate,),
-                user_id=None,
-            )
-            if row and row.get('ok'):
-                return True
-        return False
 
     def consume_llm_quota(self, user_id: str, limit: int) -> bool:
         row = self._fetch_one(
@@ -1474,28 +1429,29 @@ Columns:
         )
         return bool(row and row.get('allowed'))
 
-    def issue_upload_token(self, user_id: str, token_hash: bytes, ttl: int, purpose: str = 'upload') -> None:
-        self._execute(
-            "SELECT app.issue_upload_token(%s::uuid, %s::bytea, %s, %s)",
+    def issue_link_token(self, user_id: str, token_hash: bytes, ttl: int, purpose: str) -> str:
+        row = self._fetch_one(
+            "SELECT app.issue_link_token(%s::uuid, %s::bytea, %s, %s) AS outcome",
             (user_id, token_hash, max(60, min(int(ttl), 3600)), purpose),
             user_id=user_id,
         )
+        return str(row['outcome']) if row else 'inactive'
 
-    def resolve_upload_token(self, token_hash: bytes, purpose: str = 'upload') -> Optional[str]:
+    def peek_link_token(self, token_hash: bytes, purpose: str) -> Optional[str]:
         row = self._fetch_one(
-            "SELECT app.resolve_upload_token(%s::bytea, %s)::text AS user_id",
+            "SELECT app.peek_link_token(%s::bytea, %s)::text AS user_id",
             (token_hash, purpose),
             user_id=None,
         )
         return None if row is None else row.get('user_id')
 
-    def consume_upload_token(self, token_hash: bytes, purpose: str = 'upload') -> bool:
+    def consume_link_token(self, token_hash: bytes, purpose: str) -> Optional[str]:
         row = self._fetch_one(
-            "SELECT app.consume_upload_token(%s::bytea, %s) AS consumed",
+            "SELECT app.consume_link_token(%s::bytea, %s)::text AS user_id",
             (token_hash, purpose),
             user_id=None,
         )
-        return bool(row and row.get('consumed'))
+        return None if row is None else row.get('user_id')
 
     def transaction_count(self, user_id: str) -> int:
         row = self._fetch_one(
@@ -1505,142 +1461,81 @@ Columns:
         )
         return int(row['n']) if row else 0
 
-    def find_import_by_hash(self, user_id: str, file_hash: bytes) -> Optional[Dict]:
-        return self._fetch_one(
-            "SELECT id::text, status, inserted, batches_done, bytes_total "
-            "FROM imports WHERE user_id = %s::uuid AND file_hash = %s::bytea",
-            (user_id, file_hash),
-            user_id=user_id,
-        )
-
-    def create_import(self, user_id: str, file_hash: Optional[bytes], file_name: str,
-                      bytes_total: int) -> Optional[str]:
+    def begin_import(self, user_id: str, source: str, file_hash: Optional[bytes], file_name: str,
+                     bytes_total: int, max_transactions: int) -> Dict[str, Optional[str]]:
         row = self._fetch_one(
-            "INSERT INTO imports (user_id, status, file_name, file_hash, bytes_total) "
-            "VALUES (%s::uuid, 'open', %s, %s::bytea, %s) RETURNING id::text AS id",
-            (user_id, file_name[:200], file_hash, max(0, int(bytes_total))),
+            "SELECT out_import_id::text AS import_id, out_outcome AS outcome "
+            "FROM app.begin_import(%s::uuid, %s, %s::bytea, %s, %s, %s)",
+            (user_id, source, file_hash, file_name[:200], max(0, int(bytes_total)), int(max_transactions)),
             user_id=user_id,
         )
-        return None if row is None else str(row['id'])
+        return row or {'import_id': None, 'outcome': 'error'}
 
-    def append_import_batch(self, import_id: str, user_id: str, seq: int,
-                            message_count: int, payload: List[Dict], bytes_done: int,
-                            rejected: int = 0) -> bool:
-        """Store a batch once; retries of the same seq never inflate counters."""
+    def append_import_batch(self, import_id: str, user_id: str, seq: int, message_count: int,
+                            payload: List[Dict], rejected: int = 0) -> bool:
         row = self._fetch_one(
-            "WITH ins AS ("
-            "  INSERT INTO import_batches (import_id, user_id, seq, message_count, payload) "
-            "  VALUES (%s::uuid, %s::uuid, %s, %s, %s::jsonb) "
-            "  ON CONFLICT (import_id, seq) DO NOTHING RETURNING 1"
-            "), upd AS ("
-            "  UPDATE imports SET batches_received = batches_received + 1, "
-            "      messages_received = messages_received + %s, "
-            "      rejected = rejected + %s, bytes_done = GREATEST(bytes_done, %s), "
-            "      updated_at = now() "
-            "   WHERE id = %s::uuid AND user_id = %s::uuid AND EXISTS (SELECT 1 FROM ins) "
-            "  RETURNING 1"
-            ") SELECT (SELECT count(*) FROM ins) AS inserted, "
-            "         (SELECT count(*) FROM upd) AS updated",
-            (import_id, user_id, int(seq), int(message_count), json.dumps(payload),
-             int(message_count), max(0, int(rejected)), max(0, int(bytes_done)),
-             import_id, user_id),
+            "SELECT app.append_import_batch(%s::uuid, %s::uuid, %s, %s, %s::jsonb, %s) AS inserted",
+            (import_id, user_id, int(seq), int(message_count), json.dumps(payload, default=str),
+             max(0, int(rejected))),
             user_id=user_id,
         )
-        return bool(row and int(row.get('inserted') or 0) == 1)
+        return bool(row and row.get('inserted'))
+
+    def start_import(self, import_id: str, user_id: str, messages_seen: int = 0,
+                     rejected: int = 0, duplicates: int = 0) -> None:
+        self._fetch_one(
+            "SELECT app.start_import(%s::uuid, %s::uuid, %s, %s, %s) AS ok",
+            (import_id, user_id, int(messages_seen), int(rejected), int(duplicates)),
+            user_id=user_id,
+        )
 
     def claim_import_batches(self, limit: int) -> List[Dict]:
         return self._fetch_all(
-            "WITH picked AS ("
-            "  SELECT id FROM import_batches "
-            "   WHERE status IN ('pending', 'processing') "
-            "     AND (lease_until IS NULL OR lease_until < now()) "
-            "   ORDER BY created_at, id LIMIT %s FOR UPDATE SKIP LOCKED"
-            ") "
-            "UPDATE import_batches b SET status = 'processing', attempts = b.attempts + 1, "
-            "lease_until = now() + interval '5 minutes' "
-            "FROM picked p WHERE b.id = p.id "
-            "RETURNING b.id::text AS id, b.import_id::text AS import_id, b.user_id::text AS user_id, "
-            "b.seq, b.payload, b.attempts",
+            "SELECT out_id::text AS id, out_import_id::text AS import_id, out_user_id::text AS user_id, "
+            "out_seq AS seq, out_payload AS payload, out_attempts AS attempts "
+            "FROM app.claim_import_batches(%s)",
             (max(1, min(int(limit), 20)),),
             user_id=None,
         )
 
     def complete_import_batch(self, batch_id: str, user_id: str, import_id: str,
-                              message_count: int, inserted: int, duplicates: int,
-                              rejected: int) -> None:
-        self._execute(
-            "WITH done AS ("
-            "  UPDATE import_batches SET status = 'done', payload = NULL, lease_until = NULL, "
-            "      message_count = %s "
-            "   WHERE id = %s::uuid AND user_id = %s::uuid AND status <> 'done' "
-            "  RETURNING 1"
-            ") "
-            "UPDATE imports SET batches_done = batches_done + 1, inserted = inserted + %s, "
-            "    duplicates = duplicates + %s, rejected = rejected + %s, updated_at = now() "
-            " WHERE id = %s::uuid AND user_id = %s::uuid AND EXISTS (SELECT 1 FROM done)",
-            (int(message_count), batch_id, user_id, int(inserted), int(duplicates),
-             int(rejected), import_id, user_id),
+                              inserted: int, duplicates: int) -> None:
+        self._fetch_one(
+            "SELECT app.complete_import_batch(%s::uuid, %s::uuid, %s::uuid, %s, %s) AS ok",
+            (batch_id, import_id, user_id, int(inserted), int(duplicates)),
             user_id=user_id,
         )
-        self._finalize_import(import_id, user_id)
 
-    def fail_import_batch(self, batch_id: str, user_id: str, import_id: str,
-                          attempts: int, error: str) -> None:
-        failed = attempts >= 3
-        self._execute(
-            "UPDATE import_batches SET status = %s, lease_until = NULL, error = %s "
-            "WHERE id = %s::uuid AND user_id = %s::uuid",
-            ('failed' if failed else 'pending', str(error)[:500], batch_id, user_id),
+    def fail_import_batch(self, batch_id: str, user_id: str, import_id: str, error: str,
+                          max_attempts: int = 3) -> None:
+        self._fetch_one(
+            "SELECT app.fail_import_batch(%s::uuid, %s::uuid, %s::uuid, %s, %s) AS ok",
+            (batch_id, import_id, user_id, str(error)[:500], int(max_attempts)),
             user_id=user_id,
         )
-        if failed:
-            self._execute(
-                "UPDATE imports SET status = 'failed', error = %s, completed_at = now(), "
-                "updated_at = now() WHERE id = %s::uuid AND user_id = %s::uuid",
-                (str(error)[:500], import_id, user_id),
-                user_id=user_id,
-            )
 
-    def _finalize_import(self, import_id: str, user_id: str) -> None:
+    def enqueue_outbox(self, user_id: str, kind: str, body: str, dedupe_key: str) -> bool:
         row = self._fetch_one(
-            "SELECT count(*) FILTER (WHERE status IN ('pending', 'processing')) AS open_batches, "
-            "count(*) FILTER (WHERE status = 'failed') AS failed_batches "
-            "FROM import_batches WHERE import_id = %s::uuid AND user_id = %s::uuid",
-            (import_id, user_id),
-            user_id=user_id,
-        )
-        if not row or int(row.get('open_batches') or 0):
-            return
-        status = 'failed' if int(row.get('failed_batches') or 0) else 'done'
-        self._execute(
-            "UPDATE imports SET status = %s, completed_at = now(), updated_at = now() "
-            "WHERE id = %s::uuid AND user_id = %s::uuid "
-            "AND status IN ('open', 'queued', 'running', 'failed')",
-            (status, import_id, user_id),
-            user_id=user_id,
-        )
-        if status == 'done':
-            self._execute(
-                "UPDATE users SET last_ingest_at = now() WHERE id = %s::uuid",
-                (user_id,),
-                user_id=None,
-            )
-
-    def enqueue_outbox(self, user_id: str, kind: str, body: str,
-                       dedupe_key: str) -> bool:
-        row = self._fetch_one(
-            "SELECT app.enqueue_outbox(%s::uuid, %s, %s, %s, now()) AS queued",
+            "SELECT app.enqueue_outbox(%s::uuid, %s, %s, %s) AS queued",
             (user_id, kind, str(body)[:3500], str(dedupe_key)[:120]),
             user_id=user_id,
         )
         return bool(row and row.get('queued'))
 
+    def outbox_has(self, user_id: str, dedupe_key: str) -> bool:
+        row = self._fetch_one(
+            "SELECT app.outbox_has(%s::uuid, %s) AS present",
+            (user_id, str(dedupe_key)[:120]),
+            user_id=user_id,
+        )
+        return bool(row and row.get('present'))
+
     def claim_outbox(self, limit: int) -> List[Dict]:
         from src.crypto import decrypt_jid
 
         rows = self._fetch_all(
-            "SELECT o.id::text AS id, o.user_id::text AS user_id, u.wa_jid_enc, o.body "
-            "FROM app.claim_outbox(%s) o JOIN users u ON u.id = o.user_id",
+            "SELECT o.out_id::text AS id, o.out_user_id::text AS user_id, u.wa_jid_enc, o.out_body AS body "
+            "FROM app.claim_outbox(%s) o JOIN users u ON u.id = o.out_user_id",
             (max(1, min(int(limit), 100)),),
             user_id=None,
         )
@@ -1649,14 +1544,10 @@ Columns:
             try:
                 jid = decrypt_jid(str(row.get('wa_jid_enc') or ''))
             except Exception as exc:
-                logger.warning('Skipping outbox item with undecryptable JID: %s', exc)
+                logger.warning('Skipping outbox item %s with undecryptable JID: %s', row.get('id'), exc)
+                self.ack_outbox(int(row['id']), False)
                 continue
-            result.append({
-                'id': int(row['id']),
-                'user_id': row['user_id'],
-                'jid': jid,
-                'body': row['body'],
-            })
+            result.append({'id': int(row['id']), 'user_id': row['user_id'], 'jid': jid, 'body': row['body']})
         return result
 
     def ack_outbox(self, outbox_id: int, delivered: bool) -> bool:
@@ -1669,19 +1560,33 @@ Columns:
 
     def list_users_for(self, kind: str) -> List[str]:
         rows = self._fetch_all(
-            "SELECT user_id::text AS user_id FROM app.list_users_for(%s)", (kind,),
+            "SELECT out_user_id::text AS user_id FROM app.list_users_for(%s)", (kind,),
             user_id=None,
         )
         return [str(r['user_id']) for r in rows]
 
 
 class LocalFileDB:
-    """In-memory adapter over local XML/CSV data for offline Streamlit testing without PostgreSQL."""
 
     def __init__(self, rows: Optional[List[Dict]] = None):
-        self._df = build_frame(rows or [])
+        self._df = self._with_ids(build_frame(rows or []))
         self._budgets: Dict[tuple[str, str], Dict] = {}
         self._alerts: Dict[tuple[str, str, str], Dict] = {}
+        self._baselines: List[Dict] = []
+        self._anomalies: Dict[tuple[str, str], Dict] = {}
+
+    @staticmethod
+    def _with_ids(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty:
+            return frame
+        frame = frame.copy()
+        namespace = uuid.UUID('6f1c5a52-0f55-4a37-9a39-2d1e0d4e9a10')
+        frame['id'] = [
+            str(uuid.uuid5(namespace, str(tid))) if existing is None or (isinstance(existing, float) and pd.isna(existing))
+            else str(existing)
+            for existing, tid in zip(frame['id'], frame['transaction_id'])
+        ]
+        return frame
 
     def set_user(self, _user_id: Optional[str]) -> None:
         if _user_id not in (None, 'local-file'):
@@ -1697,11 +1602,52 @@ class LocalFileDB:
         return True
 
     def load_rows(self, rows: List[Dict]) -> int:
-        self._df = build_frame(rows)
+        self._df = self._with_ids(build_frame(rows))
         return len(self._df)
 
+    def get_ingest_stamp(self) -> str:
+        return f'local-{len(self._df)}'
+
+    def save_spending_baselines(self, baselines: List[Dict]) -> int:
+        self._baselines = list(baselines or [])
+        return len(self._baselines)
+
+    def save_anomalies(self, flagged: List[Dict]) -> int:
+        for item in flagged or []:
+            key = (str(item.get('tx_uuid') or item.get('id')), str(item.get('model') or 'unknown'))
+            self._anomalies[key] = {
+                'tx_uuid': key[0], 'model': key[1], 'score': float(item.get('score') or 0),
+                'reasons': list(item.get('reasons') or []), 'amount': float(item.get('amount') or 0),
+                'recipient': str(item.get('recipient') or 'Unknown'),
+                'merchant_category': str(item.get('merchant_category') or 'other'),
+                'timestamp': str(item.get('timestamp') or ''), 'created_at': now_nairobi().isoformat(),
+            }
+        return len(flagged or [])
+
+    def get_saved_anomalies(self, days: Optional[int] = None, limit: Optional[int] = None) -> List[Dict]:
+        rows = sorted(self._anomalies.values(), key=lambda r: r['timestamp'], reverse=True)
+        if days:
+            cutoff = since_nairobi(days).isoformat()
+            rows = [r for r in rows if r['timestamp'] >= cutoff]
+        if limit:
+            rows = rows[:int(limit)]
+        return [dict(r) for r in rows]
+
+    def drop_obsolete_anomaly_models(self, models: List[str]) -> int:
+        doomed = [k for k in self._anomalies if k[1] in set(models or [])]
+        for key in doomed:
+            del self._anomalies[key]
+        return len(doomed)
+
+    def prune_anomalies(self, model: str, since: Optional[datetime], keep_ids: List[str]) -> int:
+        keep = {str(k) for k in keep_ids or []}
+        doomed = [k for k in self._anomalies if k[1] == model and k[0] not in keep]
+        for key in doomed:
+            del self._anomalies[key]
+        return len(doomed)
+
     def insert_transactions(self, df: pd.DataFrame, batch_size: int = 200, overwrite: bool = True,
-                            count_inserts_only: bool = False) -> int:
+                            import_id: Optional[str] = None, count_inserts_only: bool = False) -> int:
         if df.empty:
             return 0
         existing = self._df.to_dict(orient='records') if not self._df.empty else []
@@ -1720,7 +1666,7 @@ class LocalFileDB:
         combined = build_frame(existing + incoming)
         if 'transaction_id' in combined.columns:
             combined = combined.drop_duplicates(subset=['transaction_id'], keep='last' if overwrite else 'first')
-        self._df = combined.reset_index(drop=True)
+        self._df = self._with_ids(combined.reset_index(drop=True))
         return accepted_count
 
     def transaction_exists(self, transaction_id: str) -> bool:

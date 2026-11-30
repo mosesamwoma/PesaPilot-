@@ -1,5 +1,3 @@
-"""Key helpers shared by the core API and the migration script."""
-
 from __future__ import annotations
 
 import base64
@@ -10,7 +8,11 @@ from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-JID_PREFIX = 'v1:'
+JID_PREFIX = 'v2:'
+JID_AAD = b'pesapilot-wa-jid-v2'
+PIN_PREFIX = 'pbkdf2$'
+PIN_ITERATIONS = 600_000
+PIN_MIN_ITERATIONS = 100_000
 
 
 def _decode_key(name: str, raw: Optional[str] = None) -> bytes:
@@ -41,27 +43,29 @@ def hmac_key() -> bytes:
     return _decode_key('PP_HMAC_KEY')
 
 
+def validate_keys() -> None:
+    keys = [_decode_key(name) for name in ('PP_CONTEXT_KEY', 'PP_ENCRYPTION_KEY', 'PP_HMAC_KEY')]
+    if len(set(keys)) != len(keys):
+        raise RuntimeError('PP_CONTEXT_KEY, PP_ENCRYPTION_KEY and PP_HMAC_KEY must all be different')
+
+
 def encrypt_jid(jid: str) -> str:
     nonce = os.urandom(12)
-    ciphertext = AESGCM(encryption_key()).encrypt(nonce, jid.encode('utf-8'), None)
+    ciphertext = AESGCM(encryption_key()).encrypt(nonce, jid.encode('utf-8'), JID_AAD)
     return JID_PREFIX + base64.urlsafe_b64encode(nonce + ciphertext).decode('ascii').rstrip('=')
 
 
 def decrypt_jid(value: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError('missing wa_jid_enc')
-    if not value.startswith(JID_PREFIX):
-        # Legacy rows were stored in plaintext.  Tolerate them for reads only;
-        # identify_user() rewrites the value on the next contact.
-        return value
-    raw = base64.urlsafe_b64decode(value[len(JID_PREFIX):] + '=' * (-len(value[len(JID_PREFIX):]) % 4))
+    if not isinstance(value, str) or not value.startswith(JID_PREFIX):
+        raise ValueError('unsupported wa_jid_enc')
+    body = value[len(JID_PREFIX):]
+    raw = base64.urlsafe_b64decode(body + '=' * (-len(body) % 4))
     if len(raw) < 29:
         raise ValueError('truncated wa_jid_enc')
-    return AESGCM(encryption_key()).decrypt(raw[:12], raw[12:], None).decode('utf-8')
+    return AESGCM(encryption_key()).decrypt(raw[:12], raw[12:], JID_AAD).decode('utf-8')
 
 
 def identity_hash(kind: str, value: str) -> bytes:
-    """HMAC of 'pn:<number>' or 'lid:<number>'; never store the raw identifier."""
     if kind not in ('pn', 'lid') or not value:
         raise ValueError('invalid identity')
     return hmac.new(hmac_key(), f'{kind}:{value}'.encode('utf-8'), hashlib.sha256).digest()
@@ -71,20 +75,27 @@ def hash_token(token: str) -> bytes:
     return hashlib.sha256(token.encode('utf-8')).digest()
 
 
-def hash_pin(pin: str, salt: Optional[bytes] = None) -> str:
+def _pin_material(pin: str) -> bytes:
+    pepper = hmac.new(hmac_key(), b'pesapilot-pin-pepper-v1', hashlib.sha256).digest()
+    return hmac.new(pepper, pin.encode('utf-8'), hashlib.sha256).digest()
+
+
+def hash_pin(pin: str, salt: Optional[bytes] = None, iterations: int = PIN_ITERATIONS) -> str:
     salt = salt or os.urandom(16)
-    digest = hashlib.pbkdf2_hmac('sha256', pin.encode('utf-8'), salt, 120_000)
-    return 'pbkdf2$' + base64.urlsafe_b64encode(salt + digest).decode('ascii')
+    digest = hashlib.pbkdf2_hmac('sha256', _pin_material(pin), salt, iterations)
+    return f'{PIN_PREFIX}{iterations}${base64.urlsafe_b64encode(salt + digest).decode("ascii")}'
 
 
 def verify_pin(pin: str, stored: Optional[str]) -> bool:
-    if not stored or not stored.startswith('pbkdf2$'):
+    if not stored or not stored.startswith(PIN_PREFIX):
         return False
     try:
-        raw = base64.urlsafe_b64decode(stored[len('pbkdf2$'):] + '===')
+        iterations_text, encoded = stored[len(PIN_PREFIX):].split('$', 1)
+        iterations = int(iterations_text)
+        raw = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4))
     except Exception:
         return False
-    if len(raw) != 48:
+    if len(raw) != 48 or not PIN_MIN_ITERATIONS <= iterations <= 5_000_000:
         return False
-    candidate = hashlib.pbkdf2_hmac('sha256', pin.encode('utf-8'), raw[:16], 120_000)
+    candidate = hashlib.pbkdf2_hmac('sha256', _pin_material(pin), raw[:16], iterations)
     return hmac.compare_digest(candidate, raw[16:])

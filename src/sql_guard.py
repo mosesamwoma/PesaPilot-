@@ -16,9 +16,6 @@ _QUOTED_IDENT = re.compile(r'"')
 _CALL = re.compile(r'\b([a-z_][a-z0-9_]*)\s*\(', re.IGNORECASE)
 _MAX_SQL_CHARS = 4000
 
-# AI-written SQL runs under pp_query, which is granted SELECT only on these two
-# tables.  The guard rejects every other relation before the query reaches the
-# database, so a prompt cannot even probe the service tables.
 _ALLOWED_TABLES = frozenset({'transactions', 'budgets'})
 _SENSITIVE_TABLES = frozenset({
     'users', 'user_identities', 'link_tokens', 'sessions', 'imports', 'import_batches',

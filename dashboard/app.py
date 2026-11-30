@@ -127,7 +127,26 @@ def period_label(days: Optional[int]) -> str:
 
 @st.cache_resource
 def get_analyzer() -> MpesaAnalyzer:
-    return MpesaAnalyzer()
+    xml_path = os.getenv('DASHBOARD_XML', '').strip()
+    if xml_path:
+        from app.ingest import parse_xml_batches
+        from src.database import LocalFileDB
+
+        with open(xml_path, 'rb') as handle:
+            batches, _seen, _rejected, _duplicates = parse_xml_batches(handle, 1_000_000)
+        rows = [row for batch in batches for row in batch]
+        return MpesaAnalyzer(db=LocalFileDB(rows))
+    user_id = os.getenv('DASHBOARD_USER_ID', '').strip()
+    if user_id:
+        from app.config import database
+
+        return MpesaAnalyzer(db=database('pp_worker').for_user(user_id), user_id=user_id)
+    st.error(
+        "Set DASHBOARD_USER_ID to a user id from `docker compose run --rm migrate admin users` "
+        "(with the database reachable and the PP_* secrets in .env), or set DASHBOARD_XML to an "
+        "SMS Backup & Restore export to explore it offline."
+    )
+    st.stop()
 
 
 def fmt_ksh(amount: Optional[float]) -> str:

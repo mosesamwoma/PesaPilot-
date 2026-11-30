@@ -6,8 +6,20 @@ export interface OutboxItem {
   body: string;
 }
 
+export interface ImageReply {
+  png: Buffer;
+  caption: string;
+}
+
+export interface InboundResult {
+  replies: string[];
+  images: ImageReply[];
+}
+
+const MAX_PNG_B64 = 2_200_000;
+
 export interface CoreApi {
-  inbound(payload: InboundPayload): Promise<string[]>;
+  inbound(payload: InboundPayload): Promise<InboundResult>;
   claimOutbox(limit: number): Promise<OutboxItem[]>;
   ackOutbox(id: number, delivered: boolean): Promise<void>;
 }
@@ -35,10 +47,22 @@ export class HttpCoreApi implements CoreApi {
     return (await response.json()) as T;
   }
 
-  async inbound(payload: InboundPayload): Promise<string[]> {
-    const result = await this.post<{ replies?: unknown }>('/internal/inbound', payload);
-    if (!Array.isArray(result.replies)) return [];
-    return result.replies.filter((r): r is string => typeof r === 'string' && r.length > 0).slice(0, 5);
+  async inbound(payload: InboundPayload): Promise<InboundResult> {
+    const result = await this.post<{ replies?: unknown; images?: unknown }>('/internal/inbound', payload);
+    const replies = Array.isArray(result.replies)
+      ? result.replies.filter((r): r is string => typeof r === 'string' && r.length > 0).slice(0, 5)
+      : [];
+    const images: ImageReply[] = [];
+    if (Array.isArray(result.images)) {
+      for (const item of result.images.slice(0, 1)) {
+        const entry = item as { png_b64?: unknown; caption?: unknown };
+        if (typeof entry?.png_b64 !== 'string' || entry.png_b64.length === 0 || entry.png_b64.length > MAX_PNG_B64) continue;
+        const png = Buffer.from(entry.png_b64, 'base64');
+        if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) continue;
+        images.push({ png, caption: typeof entry.caption === 'string' ? entry.caption.slice(0, 900) : '' });
+      }
+    }
+    return { replies, images };
   }
 
   async claimOutbox(limit: number): Promise<OutboxItem[]> {

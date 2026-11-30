@@ -9,12 +9,11 @@ export class ApiError extends Error {
 
 export interface ImportStatus {
   import_id: string;
-  status: 'open' | 'closed' | 'queued' | 'running' | 'done' | 'failed';
+  status: 'open' | 'closed' | 'running' | 'done' | 'failed';
   batches_received: number;
   batches_done: number;
   messages_received: number;
   inserted: number;
-  updated: number;
   duplicates: number;
   rejected: number;
 }
@@ -22,6 +21,8 @@ export interface ImportStatus {
 export interface MeSummary {
   status: string;
   weekly_summary: boolean;
+  monthly_summary: boolean;
+  import_sealed: boolean;
   transactions: number;
   first_transaction: string | null;
   last_transaction: string | null;

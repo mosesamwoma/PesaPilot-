@@ -1,4 +1,3 @@
-"""Background worker: staged import processing and outbox fan-out."""
 
 from __future__ import annotations
 
@@ -15,8 +14,10 @@ import pandas as pd
 from app.api.deps import analyzer_for, clip as _clip
 from app.config import database, env_int
 from src.chat_common import period_summary_text
-from src.timeutil import last_full_week
+from src.security import install_log_redaction
+from src.timeutil import last_full_month, last_full_week
 
+install_log_redaction()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -54,40 +55,47 @@ def process_import_batches() -> int:
         attempts = int(batch.get('attempts') or 0)
         try:
             payload = _decode_payload(batch.get('payload'))
-            view = database('pp_worker').for_user(uid)
-            # A re-claimed batch may have inserted some rows before its lease
-            # expired.  DO NOTHING plus the real rowcount keeps retries from
-            # inflating imports.inserted past the distinct transaction count.
+            view = db.for_user(uid)
             inserted = view.insert_transactions(
                 pd.DataFrame(payload), batch_size=200, overwrite=False,
                 import_id=import_id, count_inserts_only=True,
             )
             duplicates = max(0, len(payload) - inserted)
-            db.complete_import_batch(
-                batch_id, uid, import_id, int(batch.get('message_count') or len(payload)),
-                inserted, duplicates, 0,
-            )
+            db.complete_import_batch(batch_id, uid, import_id, inserted, duplicates)
             done += 1
         except Exception as exc:
             logger.warning('Import batch %s failed (attempt %s): %s', batch_id, attempts, exc)
-            db.fail_import_batch(batch_id, uid, import_id, attempts, str(exc)[:500])
+            try:
+                db.fail_import_batch(batch_id, uid, import_id, str(exc)[:500], 3)
+            except Exception as inner:
+                logger.warning('Could not record failure for batch %s: %s', batch_id, inner)
     return done
 
 
-def fanout_weekly() -> int:
+def _fanout_period(kind: str, window) -> int:
     db = database('pp_worker')
-    start, _end = last_full_week()
-    dedupe = f'weekly:{start.isoformat()}'
+    start, _end = window
+    dedupe = f'{kind}:{start.isoformat()}'
     sent = 0
-    for uid in db.list_users_for('weekly'):
+    for uid in db.list_users_for(kind):
         try:
-            report = analyzer_for(uid, 'pp_worker').get_period_report('week')
-            body = _clip(period_summary_text(report, 'week'))
-            if body and db.enqueue_outbox(uid, 'weekly_summary', body, dedupe):
+            if db.outbox_has(uid, dedupe):
+                continue
+            report = analyzer_for(uid, 'pp_worker').get_period_report(kind)
+            body = _clip(period_summary_text(report, kind))
+            if body and db.enqueue_outbox(uid, f'{kind}_summary', body, dedupe):
                 sent += 1
         except Exception as exc:
-            logger.warning('Weekly fan-out failed for %s: %s', uid, exc)
+            logger.warning('%s fan-out failed for %s: %s', kind.title(), uid, exc)
     return sent
+
+
+def fanout_weekly() -> int:
+    return _fanout_period('weekly', last_full_week())
+
+
+def fanout_monthly() -> int:
+    return _fanout_period('monthly', last_full_month())
 
 
 def fanout_budget_alerts() -> int:
@@ -124,9 +132,10 @@ def main() -> None:
                 now = time.monotonic()
                 if now >= next_fanout:
                     weekly = fanout_weekly()
+                    monthly = fanout_monthly()
                     alerts = fanout_budget_alerts()
-                    database('pp_worker')._execute('SELECT app.purge_expired()', user_id=None)
-                    logger.info('Fan-out: %s weekly, %s budget alerts', weekly, alerts)
+                    database('pp_worker')._fetch_one('SELECT app.purge_expired() AS ok', (), user_id=None)
+                    logger.info('Fan-out: %s weekly, %s monthly, %s budget alerts', weekly, monthly, alerts)
                     next_fanout = now + FANOUT_SECONDS
                 HEARTBEAT.write_text(str(int(time.time())))
             except Exception as exc:

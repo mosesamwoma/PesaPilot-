@@ -7,8 +7,6 @@ import time
 from collections import deque
 from typing import Deque, Dict, Optional
 
-MIN_API_TOKEN_LENGTH = 24
-
 _PLACEHOLDER_RE = re.compile(
     r'^(?:'
     r'change[-_ ]?me.*'
@@ -20,24 +18,10 @@ _PLACEHOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 
-TOKEN_HELP = (
-    "API_TOKEN must be set to a random secret of at least "
-    f"{MIN_API_TOKEN_LENGTH} characters. Generate one with:\n"
-    "  python3 -c \"import secrets; print(secrets.token_urlsafe(32))\"\n"
-    "or run scripts/gen-secrets.sh to create a complete .env."
-)
-
 
 def is_placeholder(value: Optional[str]) -> bool:
     cleaned = (value or '').strip()
     return not cleaned or bool(_PLACEHOLDER_RE.match(cleaned))
-
-
-def load_api_token() -> str:
-    token = os.getenv('API_TOKEN', '').strip()
-    if is_placeholder(token) or len(token) < MIN_API_TOKEN_LENGTH or len(set(token)) < 8:
-        raise RuntimeError(TOKEN_HELP)
-    return token
 
 
 def load_internal_token() -> str:
@@ -69,9 +53,20 @@ def extract_token(headers) -> Optional[str]:
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]+')
 
 
+_NEWLINE_SAFE_CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]+')
+
+
 def sanitize_for_prompt(value, limit: int = 80) -> str:
     cleaned = _CONTROL_CHARS_RE.sub(' ', str(value if value is not None else ''))
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    return cleaned[:limit]
+
+
+def sanitize_multiline(value, limit: int = 2000) -> str:
+    cleaned = _NEWLINE_SAFE_CONTROL_RE.sub(' ', str(value if value is not None else ''))
+    cleaned = cleaned.replace('\r\n', '\n').replace('\r', '\n')
+    cleaned = re.sub(r'[ \t]+', ' ', cleaned)
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
     return cleaned[:limit]
 
 
@@ -126,14 +121,6 @@ class SlidingWindowLimiter:
             return max(1, int(self.window - (now - events[0])) + 1)
 
 
-def env_int(name: str, default: int, minimum: int = 1, maximum: int = 100000) -> int:
-    try:
-        value = int(os.getenv(name, '').strip() or default)
-    except ValueError:
-        return default
-    return max(minimum, min(maximum, value))
-
-
 _SECRET_PATTERNS = [
     re.compile(r'gsk_[A-Za-z0-9]{8,}'),
     re.compile(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}'),
@@ -151,13 +138,21 @@ def redact_secrets(text: str) -> str:
     return out
 
 
-class SecretRedactingFilter(logging.Filter):
+_factory_installed = False
 
-    def filter(self, record: logging.LogRecord) -> bool:
+
+def install_log_redaction() -> None:
+    global _factory_installed
+    if _factory_installed:
+        return
+    previous = logging.getLogRecordFactory()
+
+    def factory(*args, **kwargs):
+        record = previous(*args, **kwargs)
         try:
             message = record.getMessage()
         except Exception:
-            return True
+            return record
         cleaned = redact_secrets(message)
         if cleaned != message:
             record.msg = cleaned
@@ -165,11 +160,7 @@ class SecretRedactingFilter(logging.Filter):
         if record.exc_info and record.exc_info[1] is not None:
             record.exc_text = redact_secrets(logging.Formatter().formatException(record.exc_info))
             record.exc_info = None
-        return True
+        return record
 
-
-def install_log_redaction() -> None:
-    root = logging.getLogger()
-    for handler in root.handlers:
-        if not any(isinstance(f, SecretRedactingFilter) for f in handler.filters):
-            handler.addFilter(SecretRedactingFilter())
+    logging.setLogRecordFactory(factory)
+    _factory_installed = True

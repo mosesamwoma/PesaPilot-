@@ -13,17 +13,17 @@
 
 	header {
 		-Server
+		-Via
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
 	}
 
-	# Only the token-gated upload form gets a larger body limit.  Every other
-	# public route (including a hypothetical /internal/* path) stays at 1 MB.
 	handle /u/* {
 		request_body {
 			max_size 25MB
 		}
 		reverse_proxy api:8000 {
 			transport http {
-				response_header_timeout 60s
+				response_header_timeout 90s
 			}
 		}
 	}

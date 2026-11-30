@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Container entrypoint for the Python services.
-#
-# Usage from Docker Compose:
-#   command: ["migrate"]                 # python scripts/migrate.py
-#   command: ["api"]                     # public API
-#   command: ["core"]                    # WhatsApp-facing core API
-#   command: ["worker"]                  # batch importer / outbox pump
-#
-# Extra arguments are passed through, e.g.:
-#   docker compose run --rm migrate migrate --status
 
 set -euo pipefail
 umask 077
@@ -80,16 +70,14 @@ PY
 
 role="${1:-}"
 case "$role" in
-    migrate|api|core|worker)
+    migrate|admin|api|core|worker)
         shift
         ;;
     python|scripts/migrate.py|-*)
-        # Compatibility with older commands such as:
-        #   docker compose run --rm migrate python scripts/migrate.py --status
         exec "$@"
         ;;
     "")
-        die "missing role (expected migrate, api, core or worker)"
+        die "missing role (expected migrate, admin, api, core or worker)"
         ;;
     *)
         die "unknown role: $role"
@@ -103,6 +91,10 @@ PP_DB_SUPERUSER="${PP_DB_SUPERUSER:-postgres}"
 case "$role" in
     migrate)
         require_env PP_DB_SUPERUSER_PASSWORD PP_API_DB_PASSWORD PP_WORKER_DB_PASSWORD PP_JOIN_CODE
+        wait_for_db "$PP_DB_SUPERUSER" PP_DB_SUPERUSER_PASSWORD
+        ;;
+    admin)
+        require_env PP_DB_SUPERUSER_PASSWORD
         wait_for_db "$PP_DB_SUPERUSER" PP_DB_SUPERUSER_PASSWORD
         ;;
     api)
@@ -130,6 +122,9 @@ log "starting $role"
 case "$role" in
     migrate)
         exec python scripts/migrate.py "$@"
+        ;;
+    admin)
+        exec python scripts/admin.py "$@"
         ;;
     api)
         exec uvicorn app.api.public:app_factory --factory \

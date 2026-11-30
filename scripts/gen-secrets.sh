@@ -34,5 +34,7 @@ chmod 600 .env
 echo ".env created (mode 600)."
 echo "Next: set PP_DOMAIN, PP_PUBLIC_BASE_URL, PP_ALLOWED_HOSTS and PP_SUPPORT_CONTACT, then:"
 echo "  docker compose up -d --build"
+echo "Make the database accept the generated superuser password:"
+echo "  sudo -u postgres psql -c \"ALTER USER postgres PASSWORD '\$(grep ^PP_DB_SUPERUSER_PASSWORD= .env | cut -d= -f2)'\""
 echo "BACK UP PP_CONTEXT_KEY, PP_ENCRYPTION_KEY, PP_HMAC_KEY and PP_INTERNAL_TOKEN:"
 echo "without them, RLS context cannot be signed, sessions cannot be resolved, users cannot be identified, and the bot cannot talk to core."

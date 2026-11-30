@@ -118,8 +118,6 @@ TTL_CHAT       =  300
 
 class GroqClient:
     def __init__(self, cache_namespace: str = ''):
-        # The response cache is process-global, so every entry must be scoped
-        # to the user whose data was used to build the prompt.
         self._cache_ns = str(cache_namespace or 'anon')
         api_key = (os.getenv('GROQ_API_KEY') or '').strip()
         if is_placeholder(api_key):
