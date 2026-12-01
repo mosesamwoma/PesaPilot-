@@ -49,7 +49,7 @@ PostgreSQL runs on the **host**, not in Compose. The Python services connect wit
 Your history gets into the server in exactly one way, once.
 
 1. The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes.
-2. They upload their *SMS Backup & Restore* XML file on that page.
+2. They upload the XML export from **[SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore)** by Ritesh Sahu on that page. This is the **only** supported backup app and XML format — exports from other apps are not accepted.
 3. When every transaction is stored, the account is **sealed**: no upload page, no browser import, no dashboard import. The database itself refuses to issue another upload token.
 4. After that, data can only be added on WhatsApp: send your PIN, a dash, then the M-Pesa message.
 
@@ -435,7 +435,7 @@ A Streamlit dashboard (charts, forecasts, budgets, anomalies) for the **operator
 ```bash
 pip install -r requirements.txt
 
-# Offline, from an SMS export, no database
+# Offline, from an SMS Backup & Restore XML export, no database
 DASHBOARD_PASSWORD=choose-one DASHBOARD_XML=data/raw/sms.xml \
   streamlit run dashboard/app.py --server.address 127.0.0.1
 
