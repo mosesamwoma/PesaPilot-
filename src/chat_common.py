@@ -83,6 +83,9 @@ RUNWAY_KEYWORDS = [
 ]
 
 SUMMARY_COMMAND_RE = re.compile(r'\bsummary\b')
+LAST_TRANSACTION_RE = re.compile(
+    r'\b(?:my\s+)?(?:last|latest|most\s+recent|recent)\s+(?P<count>\d{1,2}\s+)?(?:transaction|payment|transfer)s?\b'
+)
 DAILY_COMMAND_RE = re.compile(
     r"^\s*(?:(?:my|the|give me|show me)\s+)*(?:daily|today(?:'s)?)(?:\s+(?:summary|overview|report|spending))?\s*\??\s*$"
 )
@@ -430,6 +433,9 @@ def detect_intent(question: str) -> Tuple[str, Optional[str]]:
     kind = period_report_kind(q)
     if kind:
         return 'period', kind
+    last = LAST_TRANSACTION_RE.search(q)
+    if last:
+        return 'last_transaction', (last.group('count') or '1').strip()
     if EXPLICIT_CHART_RE.search(q):
         return 'chart', None
     if matches_any_keyword(q, HEALTH_KEYWORDS):

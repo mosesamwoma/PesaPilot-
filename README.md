@@ -469,8 +469,10 @@ All values live in `.env` (see `.env.example`).
 | `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
 | `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
 | `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise Caddy's limit if you change it. |
-| `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. |
-| `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. |
+| `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. `0` = no application cap. |
+| `PP_AI_PER_MIN` | `20` | AI questions per user per minute. `0` = unlimited. |
+| `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. `0` = unlimited. |
+| `PP_INBOUND_GLOBAL_PER_MIN` | `1200` | Safety net across all users. `0` = unlimited (not recommended on small servers). |
 | `BOT_OUTBOX_PER_MINUTE`, `BOT_INBOUND_PER_MINUTE` | `20`, `10` | Bot-side rate limits. |
 | `PP_FANOUT_SECONDS` | `300` | How often the worker checks summaries and alerts. |
 
@@ -490,8 +492,12 @@ The proxy applies only to the bot's WhatsApp traffic; the api, core, worker and 
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | unset | Without it, charts, reports, budgets, forecasts and anomalies still work; free-form questions and AI wording are disabled, and those questions do not use up the daily allowance. |
+| `GROQ_API_KEY` | unset | Without it, charts, reports, budgets, forecasts and anomalies still work; free-form questions and AI wording are disabled. With it, **Ask AI** turns plain English into SQL (with automatic self-repair if the first query fails) and answers from your real numbers. Question text and computed summaries, which may include recipient names, are sent to Groq. |
 | `LLM_MODEL_FAST`, `LLM_MODEL_SMART` | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Fast model for routine answers, larger model for harder ones. Passed through by Compose. |
+
+Set `PP_LLM_DAILY_LIMIT=0`, `PP_AI_PER_MIN=0` and `PP_INBOUND_PER_MIN=0` to remove the application-side question and message caps. Groq's own API quota/rate limits still apply, and heavy requests remain bounded by `PP_HEAVY_CONCURRENCY` (default `3`) so one vCPU is not overwhelmed.
+
+Questions such as **"my last transaction"**, **"my last 3 transactions"** and **"latest payment"** are answered directly from the database and work with or without Groq. Any other question goes through Ask AI when the key is set.
 
 ---
 

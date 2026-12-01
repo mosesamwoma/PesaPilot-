@@ -32,7 +32,8 @@ _ALLOWED_HOSTS = frozenset(
 )
 
 _request_limiter = SlidingWindowLimiter(env_int('PP_REQUESTS_PER_MIN', 120), 60, max_keys=8192)
-_ai_limiter = SlidingWindowLimiter(env_int('PP_AI_PER_MIN', 20), 60, max_keys=4096)
+AI_PER_MIN = env_int('PP_AI_PER_MIN', 20, 0, 100_000)
+_ai_limiter = SlidingWindowLimiter(max(1, AI_PER_MIN), 60, max_keys=4096)
 _auth_failures = SlidingWindowLimiter(env_int('PP_AUTH_FAIL_LIMIT', 10), 300, max_keys=4096)
 _internal_failures = SlidingWindowLimiter(20, 60, max_keys=4096)
 
@@ -91,6 +92,8 @@ def require_session(request: Request) -> str:
 
 
 def limit_ai(user_id: str) -> None:
+    if AI_PER_MIN == 0:
+        return
     key = str(user_id)
     if not _ai_limiter.hit(key):
         raise too_many(_ai_limiter, key)

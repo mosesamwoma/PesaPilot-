@@ -57,13 +57,14 @@ SIGNUPS_OPEN = env('PP_SIGNUPS_OPEN', 'true').lower() in ('1', 'true', 'yes', 'o
 MAX_USERS = env_int('PP_MAX_USERS', 500, 1, 100_000)
 CONSENT_VERSION = env('PP_CONSENT_VERSION', '2026-11-v1')[:60]
 SUPPORT_CONTACT = env('PP_SUPPORT_CONTACT', 'the PesaPilot- operator')[:120]
-LLM_DAILY_LIMIT = env_int('PP_LLM_DAILY_LIMIT', 20, 1, 1000)
-INBOUND_PER_MIN = env_int('PP_INBOUND_PER_MIN', 20, 1, 240)
+LLM_DAILY_LIMIT = env_int('PP_LLM_DAILY_LIMIT', 20, 0, 10000)
+INBOUND_PER_MIN = env_int('PP_INBOUND_PER_MIN', 20, 0, 240)
+GLOBAL_PER_MIN = env_int('PP_INBOUND_GLOBAL_PER_MIN', 1200, 0, 100_000)
 UPLOAD_TTL = env_int('PP_UPLOAD_LINK_TTL_SECONDS', 900, 60, 3600)
 LINK_TTL = env_int('PP_LINK_TTL_SECONDS', 3600, 60, 3600)
 
-_sender_limiter = SlidingWindowLimiter(INBOUND_PER_MIN, 60, max_keys=16384)
-_global_limiter = SlidingWindowLimiter(env_int('PP_INBOUND_GLOBAL_PER_MIN', 1200, 10, 100_000), 60, max_keys=4)
+_sender_limiter = SlidingWindowLimiter(max(1, INBOUND_PER_MIN), 60, max_keys=16384)
+_global_limiter = SlidingWindowLimiter(max(1, GLOBAL_PER_MIN), 60, max_keys=4)
 _code_failures = SlidingWindowLimiter(5, 900, max_keys=16384)
 _heavy = threading.BoundedSemaphore(env_int('PP_HEAVY_CONCURRENCY', 3, 1, 16))
 
@@ -150,6 +151,31 @@ def _usage_text() -> str:
     )
 
 
+def _recent_transaction_text(analyzer, count: int) -> str:
+    txs = analyzer.db.get_transactions(days=None, limit=count)
+    if not txs:
+        return 'No transactions recorded yet. Send "upload" to import your SMS backup.'
+    heading = 'Your last transaction:' if len(txs) == 1 else f'Your last {len(txs)} transactions:'
+    lines = [heading]
+    for tx in txs:
+        amount = float(tx.get('amount') or 0)
+        received = str(tx.get('type') or '').lower() == 'credit'
+        verb = 'Received' if received else 'Paid'
+        who = str(tx.get('recipient') or '').strip() or 'unknown'
+        when = str(tx.get('timestamp') or '')[:16]
+        line = f'{verb} KES {amount:,.2f} {"from" if received else "to"} {who}'
+        category = str(tx.get('merchant_category') or '').strip()
+        if category:
+            line += f' ({category})'
+        line += f' on {when}'
+        fee = float(tx.get('transaction_cost') or 0)
+        if fee:
+            line += f' · fee KES {fee:,.2f}'
+        lines.append(line)
+    lines.append('Send "summary" for totals, or ask any other question for more detail.')
+    return '\n'.join(lines)
+
+
 NO_AI_TEXT = (
     'Free-form questions need the AI service, which is not switched on for this server. '
     'These work without it: today, week, month, budgets, anomalies, and requests such as '
@@ -216,7 +242,7 @@ def _answer_question(uid: str, question: str) -> Reply:
     except HTTPException:
         return ['You are sending questions too quickly. Please wait a minute.']
     db = _db()
-    if ai_enabled and not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
+    if ai_enabled and LLM_DAILY_LIMIT > 0 and not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
         return ["You have used today's question allowance. Try again tomorrow."]
     if not _heavy.acquire(timeout=25):
         return ['I am busy with other requests. Please try again in a minute.']
@@ -348,6 +374,13 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if lowered.startswith('ask ') or lowered.startswith('/ask '):
         return _gate(db, uid, row, 'ask:' + stripped.split(None, 1)[1])
     analyzer = analyzer_for(uid, 'pp_worker')
+    intent, arg = detect_intent(lowered)
+    if intent == 'last_transaction':
+        try:
+            count = max(1, min(int(arg or '1'), 10))
+        except ValueError:
+            count = 1
+        return [_recent_transaction_text(analyzer, count)]
     if lowered.startswith('set budget'):
         parsed, error = parse_set_budget(stripped)
         if error or not parsed:
@@ -426,13 +459,13 @@ def _empty(*replies: str) -> Dict[str, object]:
 
 @app.post('/internal/inbound')
 def inbound(payload: InboundPayload, request: Request, _=Depends(require_internal)) -> Dict[str, object]:
-    if not _global_limiter.hit('all'):
+    if GLOBAL_PER_MIN > 0 and not _global_limiter.hit('all'):
         raise too_many(_global_limiter, 'all')
     hashes = _hashes(payload)
     if not hashes:
         return _empty('I could not recognise that WhatsApp account.')
     sender = hashes[0].hex()
-    if not _sender_limiter.hit(sender):
+    if INBOUND_PER_MIN > 0 and not _sender_limiter.hit(sender):
         raise too_many(_sender_limiter, sender)
 
     db = _db()
