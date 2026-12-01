@@ -83,6 +83,11 @@ RUNWAY_KEYWORDS = [
 ]
 
 SUMMARY_COMMAND_RE = re.compile(r'\bsummary\b')
+SMALLTALK_RE = re.compile(
+    r'^(?:hey|hello|hi|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|who\s+are\s+you|'
+    r'what\s+are\s+you|thank\s+you|thanks)[?!.\s]*$',
+    re.IGNORECASE,
+)
 LAST_TRANSACTION_RE = re.compile(
     r'\b(?:my\s+)?(?:last|latest|most\s+recent|recent)\s+(?P<count>\d{1,2}\s+)?(?:transaction|payment|transfer)s?\b'
 )
@@ -428,6 +433,8 @@ def detect_intent(question: str) -> Tuple[str, Optional[str]]:
         return 'anomalies', None
     if q.strip('?!. ') in ('help', 'commands', 'menu') or 'what can you do' in q:
         return 'help', None
+    if SMALLTALK_RE.match(q):
+        return 'smalltalk', None
     if DAILY_COMMAND_RE.match(q):
         return 'daily', None
     kind = period_report_kind(q)

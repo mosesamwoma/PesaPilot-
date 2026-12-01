@@ -151,6 +151,20 @@ def _usage_text() -> str:
     )
 
 
+def _smalltalk_text(text: str) -> str:
+    if 'who are you' in text or 'what are you' in text:
+        return (
+            'I am PesaPilot-, your M-Pesa money assistant. I use your own transaction history to '
+            'show where your money goes, draw charts, forecast spending, watch budgets and answer '
+            'plain-English questions. Send "help" for the full list, or just ask me anything.'
+        )
+    if text.startswith(('thank you', 'thanks')):
+        return 'You are welcome. Ask me anything about your spending whenever you like.'
+    if 'how are you' in text:
+        return 'I am good and ready. Ask me about your money, or send "help" to see what I can do.'
+    return 'Hey! Send "help" to see what I can do, or ask me a question about your M-Pesa spending.'
+
+
 def _recent_transaction_text(analyzer, count: int) -> str:
     txs = analyzer.db.get_transactions(days=None, limit=count)
     if not txs:
@@ -375,6 +389,8 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         return _gate(db, uid, row, 'ask:' + stripped.split(None, 1)[1])
     analyzer = analyzer_for(uid, 'pp_worker')
     intent, arg = detect_intent(lowered)
+    if intent == 'smalltalk':
+        return [_smalltalk_text(lowered)]
     if intent == 'last_transaction':
         try:
             count = max(1, min(int(arg or '1'), 10))
