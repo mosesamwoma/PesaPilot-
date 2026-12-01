@@ -40,7 +40,7 @@ flowchart LR
 | `api` | The only public service (behind Caddy). Serves the one-time upload page, dashboard and session API. | `8000` |
 | `worker` | Processes uploaded batches, queues weekly/monthly summaries and budget alerts, purges expired data. | none |
 | `migrate` | Creates roles and schema, seeds secrets. Also runs the `admin` tool. | none |
-| `caddy` | TLS, request size limits, security headers (Docker only). | 80 / 443 |
+| `caddy` | Optional (`--profile caddy`): TLS, request size limits, security headers. Skip it if the server already runs nginx. | 80 / 443 |
 
 PostgreSQL runs on the **host**, not in Compose. The Python services connect with different, least-privilege roles.
 
@@ -114,7 +114,7 @@ Then edit `.env`:
 
 | Set | Value |
 | --- | --- |
-| `PP_DOMAIN` | your domain, e.g. `pesa.example.com` |
+| `PP_DOMAIN` | your domain, e.g. `pesa.example.com` (required by Compose even when you use nginx) |
 | `PP_PUBLIC_BASE_URL` | same domain with `https://` |
 | `PP_ALLOWED_HOSTS` | the domain |
 | `PP_SUPPORT_CONTACT` | shown in the consent message |
@@ -132,9 +132,61 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
+Caddy is an optional profile, so the command above starts `migrate`, `api`, `core`, `worker` and `bot` only. On a server that already runs nginx, keep it that way and follow [Using an existing nginx](#using-an-existing-nginx-shared-server) below instead of adding `--profile caddy`.
+
+To use the bundled Caddy (nothing else may occupy ports 80/443):
+
+```bash
+docker compose --profile caddy up -d --build
+```
+
 `migrate` runs first: it creates the roles, the `app` schema and the invite code, applies `schema/0001_init.sql`, and verifies the context key in `.env` matches the one stored in the database.
 
 The bot then prints a **QR code** (or pairing code) in its log. In WhatsApp open **Linked devices** and link it. The session is stored in the `baileys` volume, so it survives restarts.
+
+#### Using an existing nginx (shared server)
+
+On a VPS that already runs nginx for other sites, leave Caddy off. The `api` container publishes on `127.0.0.1:8000` only, so nginx can proxy to it without exposing the app directly.
+
+1. Set `FORWARDED_ALLOW_IPS=*` in `.env` so the API reads the real client IP from `X-Forwarded-For`. If host port `8000` is already taken, also set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
+2. Add a site that forwards to the container. Keep `X-Forwarded-For` overwritten (`$remote_addr`, not `$proxy_add_x_forwarded_for`) so clients cannot spoof it:
+
+```nginx
+server {
+    listen 80;
+    server_name pesapilot.duckdns.org;
+
+    client_max_body_size 25m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}
+```
+
+3. Add HTTPS the way the rest of the server does it, for example:
+
+```bash
+sudo certbot --nginx -d pesapilot.duckdns.org
+```
+
+4. Start the stack with `docker compose up -d --build` (no `--profile caddy`), then check:
+
+```bash
+curl -fsS -H 'Host: pesapilot.duckdns.org' http://127.0.0.1:8000/healthz
+curl -fsS https://pesapilot.duckdns.org/healthz
+```
+
+`PP_DOMAIN` is still required by Compose even without Caddy; set it to the same hostname.
+
+> ⚠️ Never change the api publish to `8000:8000` while `FORWARDED_ALLOW_IPS=*` is set: anyone could then fake `X-Forwarded-For` and dodge rate limits.
 
 ### 4. Invite people
 
@@ -170,6 +222,7 @@ alias pp-admin='docker compose run --rm migrate admin'
 | Task | Command |
 | --- | --- |
 | Start / rebuild everything | `docker compose up -d --build` |
+| Start with the bundled Caddy (ports 80/443 must be free) | `docker compose --profile caddy up -d --build` |
 | See what's running | `docker compose ps` |
 | Stop (keeps data and WhatsApp session) | `docker compose down` |
 | Restart one service | `docker compose restart bot` |

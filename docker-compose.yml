@@ -51,11 +51,13 @@ services:
       PP_ALLOWED_HOSTS: ${PP_ALLOWED_HOSTS:?set your domain}
       PP_MAX_TRANSACTIONS_PER_USER: ${PP_MAX_TRANSACTIONS_PER_USER:-100000}
       PP_UPLOAD_MAX_BYTES: ${PP_UPLOAD_MAX_BYTES:-26214400}
-      FORWARDED_ALLOW_IPS: 172.30.0.0/24
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.0.0/24}
     mem_limit: 768m
     cpus: 1.0
     depends_on:
       migrate: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${PP_API_PORT:-8000}:8000"
     networks: [edge, app_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import os,urllib.request as u;h=os.environ['PP_ALLOWED_HOSTS'].split(',')[0].strip();u.urlopen(u.Request('http://127.0.0.1:8000/healthz',headers={'Host':h}),timeout=3)"]
@@ -142,6 +144,7 @@ services:
     networks: [app_net]
 
   caddy:
+    profiles: ["caddy"]
     image: caddy:2-alpine
     restart: unless-stopped
     cap_drop: [ALL]
