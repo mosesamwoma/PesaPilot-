@@ -27,7 +27,7 @@ from app.api.deps import (
     require_session,
     too_many,
 )
-from app.config import database, env_int
+from app.config import database, env_int, public_base_url
 from app.ingest import parse_web_batch, parse_xml_batches
 from src.crypto import hash_token
 from src.security import SlidingWindowLimiter
@@ -69,6 +69,7 @@ class BatchRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    public_base_url()
     database('pp_api')
     yield
 

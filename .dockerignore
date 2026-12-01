@@ -12,3 +12,7 @@ docs
 *.md
 Caddyfile
 docker-compose.yml
+auth
+baileys_auth
+venv
+.venv

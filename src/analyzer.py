@@ -228,7 +228,7 @@ class MpesaAnalyzer:
             feedback = ''
             for attempt in range(MAX_SQL_ATTEMPTS):
                 sql = self.groq.generate_sql(question, schema, days=days, row_limit=row_limit, feedback=feedback)
-                logger.info(f"Generated SQL (attempt {attempt + 1}): {sql}")
+                logger.info("Generated SQL (attempt %s)", attempt + 1)
                 if not sql:
                     break
                 if not is_safe_select_sql(sql):
@@ -238,7 +238,7 @@ class MpesaAnalyzer:
                     results = self.db.execute_query(sql, strict=True)
                     break
                 except Exception as query_error:
-                    logger.error(f"Generated SQL failed to run: {query_error}")
+                    logger.error("Generated SQL failed to run (%s)", type(query_error).__name__)
                     feedback = str(query_error).splitlines()[0] if str(query_error) else 'execution error'
                     results = None
 

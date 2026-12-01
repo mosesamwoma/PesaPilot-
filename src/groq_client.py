@@ -240,7 +240,7 @@ Rules:
         sql = sql.replace('```sql', '').replace('```', '').strip()
 
         if not is_safe_select_sql(sql):
-            logger.warning(f"Rejected unsafe/invalid SQL from LLM: {sql!r}")
+            logger.warning("Rejected unsafe or invalid SQL from the model")
             return ""
 
         return sql

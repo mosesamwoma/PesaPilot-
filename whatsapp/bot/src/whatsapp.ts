@@ -36,13 +36,12 @@ export function toWhatsAppText(text: string): string {
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
 
-// WhatsApp reliably auto-links a URL when it is the whole message. Sending the
-// explanatory text first and the bare URL second avoids "copy the whole thing".
 export function splitLinkMessages(text: string): string[] {
   const urls = [...text.matchAll(URL_RE)].map((match) => match[0].replace(/[)\].,;!?]+$/, ''));
   if (urls.length === 0) return [text];
   const withoutUrls = text
     .replace(URL_RE, '')
+    .replace(/\(\s*\)/g, '')
     .replace(/[^\S\n]+/g, ' ')
     .replace(/[ \t]+$/gm, '')
     .trim();

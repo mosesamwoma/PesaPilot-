@@ -198,7 +198,7 @@ class MpesaParser:
             })
             return record
         except Exception as e:
-            logger.debug(f"Failed to parse SMS: {e}")
+            logger.debug("Failed to parse SMS (%s)", type(e).__name__)
             return None
 
     def _parse_sms_text(self, body: str) -> Optional[dict]:
@@ -223,7 +223,7 @@ class MpesaParser:
             })
             return record
         except Exception as e:
-            logger.error(f"Parse error: {e}")
+            logger.error("Parse error (%s)", type(e).__name__)
             return None
 
     def _extract_amount(self, body: str) -> Optional[float]:

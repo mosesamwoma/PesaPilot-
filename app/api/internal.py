@@ -28,6 +28,7 @@ from src import assistant, chart_generator
 from src.chat_common import (
     budget_status_text,
     daily_summary_text,
+    detect_intent,
     help_text,
     parse_set_budget,
     period_summary_text,
@@ -99,6 +100,7 @@ Reply = Union[List[str], Out]
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_keys()
+    public_base_url()
     database('pp_worker')
     yield
 
@@ -146,6 +148,14 @@ def _usage_text() -> str:
         'To add a transaction, send your PIN, a dash and the full M-Pesa message, for example: '
         '1234-UFMD8OKA9Z Confirmed. Ksh100.00 paid to ...'
     )
+
+
+NO_AI_TEXT = (
+    'Free-form questions need the AI service, which is not switched on for this server. '
+    'These work without it: today, week, month, budgets, anomalies, and requests such as '
+    '"pie chart of my spending", "forecast the next 14 days", "financial health score", '
+    '"recurring payments" and "how long will my money last". Send "help" for the full list.'
+)
 
 
 def _normalize(result: Reply) -> Out:
@@ -197,17 +207,21 @@ def _png_image(fig, caption: str) -> Optional[Dict[str, str]]:
 def _answer_question(uid: str, question: str) -> Reply:
     if len(question) < 2:
         return ['Please include a question, for example: how much did I spend on food?']
+    analyzer = analyzer_for(uid, 'pp_worker')
+    ai_enabled = bool(analyzer.groq.available)
+    if not ai_enabled and detect_intent(question)[0] in ('ask', 'budget_plan', 'invest'):
+        return [NO_AI_TEXT]
     try:
         limit_ai(uid)
     except HTTPException:
         return ['You are sending questions too quickly. Please wait a minute.']
     db = _db()
-    if not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
+    if ai_enabled and not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
         return ["You have used today's question allowance. Try again tomorrow."]
     if not _heavy.acquire(timeout=25):
         return ['I am busy with other requests. Please try again in a minute.']
     try:
-        reply = assistant.answer(analyzer_for(uid, 'pp_worker'), question, dark=False, dashboard=False)
+        reply = assistant.answer(analyzer, question, dark=False, dashboard=False)
         text = _clip(reply.text) or 'I could not answer that right now.'
         image = _png_image(reply.fig, text) if reply.fig is not None else None
     except Exception:

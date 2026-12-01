@@ -16,7 +16,7 @@ Users link their SMS history once, then chat: ask questions in plain language, g
 - **Budgets and alerts**: category budgets (weekly or monthly) with WhatsApp warnings.
 - **Insights**: financial health score, recurring payments, cash runway, anomalies, forecasts.
 - **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time import.
-- **Works without AI**: deterministic analysis runs with no API key. Add a Groq key for natural wording.
+- **Works mostly without AI**: charts, summaries, budgets, forecasts, health score, recurring payments, cash runway and anomaly detection need no API key. Free-form questions and AI wording need `GROQ_API_KEY`; without it the bot says so instead of failing.
 
 ## How it works
 
@@ -121,6 +121,8 @@ Then edit `.env`:
 | `GROQ_API_KEY` | optional, enables AI wording |
 | `BOT_PAIRING_NUMBER` | optional, link by pairing code instead of QR (digits only, no `+`) |
 
+If a value contains spaces (for example `PP_SUPPORT_CONTACT`), wrap it in double quotes, e.g. `PP_SUPPORT_CONTACT="Moses Amwoma, +254 700 000000"`. Docker and `. ./.env` then both read it correctly; unquoted spaces break the shell form.
+
 > ⚠️ **Back up** `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` and `PP_INTERNAL_TOKEN`. Without them users can't be recognised, sessions can't be resolved and the bot can't reach core. The three keys must all be different; migration and services refuse to start otherwise.
 
 ### 3. Start
@@ -199,13 +201,34 @@ alias pp-admin='docker compose run --rm migrate admin'
 ```bash
 # Backup (store the four secrets from .env SEPARATELY from the dump)
 sudo -u postgres pg_dump "pesapilot-_db" | gzip > pesapilot-$(date +%F).sql.gz
-
-# Restore into a fresh database
-sudo -u postgres createdb "pesapilot-_db"
-gunzip -c pesapilot-YYYY-MM-DD.sql.gz | sudo -u postgres psql "dbname=pesapilot-_db"
 ```
 
-A dump without the keys cannot map WhatsApp numbers back to users.
+Restore on the same PostgreSQL server (the roles already exist):
+
+```bash
+sudo -u postgres createdb "pesapilot-_db"
+gunzip -c pesapilot-YYYY-MM-DD.sql.gz | sudo -u postgres psql -v ON_ERROR_STOP=1 "dbname=pesapilot-_db"
+```
+
+Restore on a **new** server: roles are not part of a database dump, so create them first, with the passwords from your `.env`, then restore and repeat the database-level grants:
+
+```bash
+set -a; . ./.env; set +a
+sudo -u postgres psql -v ON_ERROR_STOP=1 \
+  -c "CREATE ROLE pp_owner NOLOGIN" \
+  -c "CREATE ROLE pp_query NOLOGIN" \
+  -c "CREATE ROLE pp_api LOGIN PASSWORD '$PP_API_DB_PASSWORD'" \
+  -c "CREATE ROLE pp_worker LOGIN PASSWORD '$PP_WORKER_DB_PASSWORD'" \
+  -c "GRANT pp_query TO pp_api, pp_worker" \
+  -c 'CREATE DATABASE "pesapilot-_db"'
+gunzip -c pesapilot-YYYY-MM-DD.sql.gz | sudo -u postgres psql -v ON_ERROR_STOP=1 "dbname=pesapilot-_db"
+sudo -u postgres psql -d "pesapilot-_db" \
+  -c 'GRANT CONNECT ON DATABASE "pesapilot-_db" TO pp_api, pp_worker' \
+  -c 'REVOKE CREATE ON SCHEMA public FROM PUBLIC' \
+  -c 'REVOKE TEMPORARY ON DATABASE "pesapilot-_db" FROM PUBLIC'
+```
+
+The restored database still needs the **same** `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY` and `PP_HMAC_KEY`. A dump without the keys cannot map WhatsApp numbers back to users. After either restore, `docker compose up -d` reports the migration as already applied.
 
 ### Reset the WhatsApp link
 
@@ -288,8 +311,8 @@ pp_local_env() {
 
 | Terminal | Command |
 | --- | --- |
-| 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 0.0.0.0 --port 8000 --no-server-header` |
-| 2: Core API | `pp_local_env; venv/bin/python -m uvicorn app.api.internal:app_factory --factory --host 127.0.0.1 --port 8001 --no-server-header` |
+| 1: Public API | `pp_local_env; venv/bin/python -m uvicorn app.api.public:app_factory --factory --host 0.0.0.0 --port 8000 --no-server-header --no-access-log` |
+| 2: Core API | `pp_local_env; venv/bin/python -m uvicorn app.api.internal:app_factory --factory --host 127.0.0.1 --port 8001 --no-server-header --no-access-log` |
 | 3: Worker | `pp_local_env; venv/bin/python -m app.worker` |
 | 4: Bot | `pp_local_env; export BOT_API_URL=http://127.0.0.1:8001 BAILEYS_AUTH_PATH="$PWD/auth"; mkdir -p "$BAILEYS_AUTH_PATH"; npm --prefix whatsapp/bot start` |
 
@@ -311,7 +334,9 @@ venv/bin/python scripts/admin.py users
 venv/bin/python scripts/admin.py join-code --uses 1 --days 7 --label local
 ```
 
-Open <http://127.0.0.1:8000/> for the upload page, then send the invite code to the bot from WhatsApp.
+Send the invite code to the bot from WhatsApp, finish registration, then send `upload`. The link it returns opens the one-time upload page (`/u/...`).
+
+`--no-access-log` matters: upload and dashboard links carry their token in the URL, and access logs would record it.
 
 > Locally, core uses `8001` so it doesn't clash with the public API. In Compose, core listens on `8000` inside its own private network.
 
@@ -389,7 +414,7 @@ All values live in `.env` (see `.env.example`).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. Locally use `localhost,127.0.0.1`. |
+| `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. `PP_PUBLIC_BASE_URL` must be `https://` with no path; plain `http://` is accepted only for localhost and private addresses. Locally use `localhost,127.0.0.1`. |
 | `PP_SUPPORT_CONTACT` | operator text | Shown in the consent message. |
 | `BOT_API_URL` | internal core URL | Must be `https`, or `http` on a private host. Locally `http://127.0.0.1:8001`. |
 | `BOT_PAIRING_NUMBER` | unset | Pair by code instead of QR; digits only, no `+`. |
@@ -398,8 +423,8 @@ All values live in `.env` (see `.env.example`).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | unset | Without it, analysis still works; AI wording and chart interpretation are disabled. |
-| `PP_LLM_MODEL` (Compose) / `LLM_MODEL_FAST`, `LLM_MODEL_SMART` (bare metal) | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Compose maps `PP_LLM_MODEL` to the legacy `LLM_MODEL`. |
+| `GROQ_API_KEY` | unset | Without it, charts, reports, budgets, forecasts and anomalies still work; free-form questions and AI wording are disabled, and those questions do not use up the daily allowance. |
+| `LLM_MODEL_FAST`, `LLM_MODEL_SMART` | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Fast model for routine answers, larger model for harder ones. Passed through by Compose. |
 
 ---
 
