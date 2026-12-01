@@ -1,0 +1,14 @@
+# Tighter container memory ceilings for a 1-2 GB VPS.
+# Use it together with the base file, for example:
+#   docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d --build
+# The caps let Docker kill one worker instead of the host OOM killer taking
+# PostgreSQL or nginx with it. They are ceilings, not reservations.
+services:
+  api:
+    mem_limit: 384m
+  core:
+    mem_limit: 448m
+  worker:
+    mem_limit: 640m
+  bot:
+    mem_limit: 224m

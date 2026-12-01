@@ -189,6 +189,16 @@ curl -fsS https://pesapilot.duckdns.org/healthz
 
 > ⚠️ Never change the api publish to `8000:8000` while `FORWARDED_ALLOW_IPS=*` is set: anyone could then fake `X-Forwarded-For` and dodge rate limits.
 
+#### Small servers (1–2 GB RAM)
+
+Four services plus PostgreSQL are tight on a small VPS. Keep at least 2 GB of swap, and cap the containers so a spike kills one worker instead of the host OOM killer taking PostgreSQL or nginx with it:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d --build
+```
+
+The first build installs pandas, Prophet, scikit-learn and the rest, so on one vCPU it can take a while; run it inside `tmux` or `screen` so a dropped SSH session does not interrupt it.
+
 ### 4. Invite people
 
 ```bash
