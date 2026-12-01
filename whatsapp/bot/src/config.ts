@@ -4,6 +4,7 @@ export interface BotConfig {
   authPath: string;
   logLevel: string;
   pairingNumber: string | null;
+  proxyUrl: string | null;
   outboxPerMinute: number;
   inboundPerMinute: number;
   concurrency: number;
@@ -19,6 +20,22 @@ function integer(env: NodeJS.ProcessEnv, name: string, fallback: number, low: nu
     throw new Error(`${name} must be an integer between ${low} and ${high}`);
   }
   return value;
+}
+
+function proxyUrl(env: NodeJS.ProcessEnv): string | null {
+  const raw = (env['BOT_PROXY_URL'] ?? '').trim();
+  if (raw === '') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('BOT_PROXY_URL is not a valid URL');
+  }
+  if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
+    throw new Error('BOT_PROXY_URL must use http, https or socks5');
+  }
+  if (parsed.hostname === '') throw new Error('BOT_PROXY_URL must include a host');
+  return raw;
 }
 
 function isPrivateHost(host: string): boolean {
@@ -55,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     authPath: (env['BAILEYS_AUTH_PATH'] ?? '/data/baileys').trim(),
     logLevel: (env['BOT_LOG_LEVEL'] ?? 'info').trim(),
     pairingNumber: pairing === '' ? null : pairing,
+    proxyUrl: proxyUrl(env),
     outboxPerMinute: integer(env, 'BOT_OUTBOX_PER_MINUTE', 20, 1, 120),
     inboundPerMinute: integer(env, 'BOT_INBOUND_PER_MINUTE', 10, 1, 120),
     concurrency: integer(env, 'BOT_CONCURRENCY', 6, 1, 32),

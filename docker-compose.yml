@@ -91,7 +91,7 @@ services:
       migrate: {condition: service_completed_successfully}
     networks: [app_net]
     mem_limit: 1536m
-    cpus: 2.0
+    cpus: 1.0
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/healthz',timeout=3)"]
       interval: 15s
@@ -115,7 +115,7 @@ services:
       LLM_MODEL_SMART: ${LLM_MODEL_SMART:-openai/gpt-oss-120b}
       PP_LLM_DAILY_LIMIT: ${PP_LLM_DAILY_LIMIT:-20}
     mem_limit: 1536m
-    cpus: 2.0
+    cpus: 1.0
     depends_on:
       migrate: {condition: service_completed_successfully}
     networks: [app_net]
@@ -133,6 +133,7 @@ services:
       PP_INTERNAL_TOKEN: ${PP_INTERNAL_TOKEN:?}
       BAILEYS_AUTH_PATH: /data/baileys
       BOT_PAIRING_NUMBER: ${BOT_PAIRING_NUMBER:-}
+      BOT_PROXY_URL: ${BOT_PROXY_URL:-}
       BOT_OUTBOX_PER_MINUTE: ${BOT_OUTBOX_PER_MINUTE:-20}
       BOT_INBOUND_PER_MINUTE: ${BOT_INBOUND_PER_MINUTE:-10}
     mem_limit: 512m

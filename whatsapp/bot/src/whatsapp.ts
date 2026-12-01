@@ -1,12 +1,14 @@
 import {
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeWASocket,
   normalizeMessageContent,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
+import type { Agent } from 'node:https';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import { SocksProxyAgent } from 'socks-proxy-agent';
 import fs from 'node:fs';
 import type { Logger } from 'pino';
 import qrcodeTerminal from 'qrcode-terminal';
@@ -17,6 +19,53 @@ import type { Transport } from './transport.js';
 const RECONNECT_BASE_MS = 5000;
 const RECONNECT_MAX_MS = 5 * 60 * 1000;
 const FALLBACK_VERSION: [number, number, number] = [2, 3000, 1023223821];
+const SENSITIVE_KEY = /\b(pass(word)?|passwd|secret|token|api[_-]?key|key|auth(orization)?|credential(s)?|session|cookie|pin)\b/i;
+
+function redactText(value: string): string {
+  return value
+    .replace(/(Bearer\s+)\S+/gi, '$1[redacted]')
+    .replace(/(\/\/)[^/@\s]+@/g, '$1[redacted]@')
+    .replace(/\b((?:token|password|passwd|secret|api[_-]?key|key|auth|pin)=)[^&\s,;]+/gi, '$1[redacted]')
+    .slice(0, 1000);
+}
+
+function safePayload(value: unknown, depth = 0): string {
+  if (depth >= 3) return '[truncated]';
+  if (value === null || value === undefined) return String(value);
+  if (Array.isArray(value)) {
+    return `[${value.slice(0, 10).map((item) => safePayload(item, depth + 1)).join(', ')}]`;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, 20);
+    return `{${entries
+      .map(([name, item]) => `${name}=${SENSITIVE_KEY.test(name) ? '[redacted]' : safePayload(item, depth + 1)}`)
+      .join(', ')}}`;
+  }
+  return typeof value === 'string' ? redactText(value) : String(value);
+}
+
+function disconnectReason(error: unknown): string {
+  if (error === null || error === undefined) return 'status=unknown message=no error supplied';
+  const candidate = error as {
+    message?: unknown;
+    statusCode?: unknown;
+    output?: { statusCode?: unknown; payload?: unknown };
+  };
+  const status = candidate.output?.statusCode ?? candidate.statusCode;
+  const message = typeof candidate.message === 'string' ? candidate.message : String(error);
+  const parts = [
+    `status=${typeof status === 'number' ? status : 'unknown'}`,
+    `message=${redactText(message)}`,
+  ];
+  if (candidate.output?.payload !== undefined) parts.push(`payload=${safePayload(candidate.output.payload)}`);
+  return parts.join(' ');
+}
+
+function proxyAgent(proxyUrl: string): Agent {
+  const protocol = new URL(proxyUrl).protocol;
+  if (protocol === 'socks5:' || protocol === 'socks5h:') return new SocksProxyAgent(proxyUrl);
+  return new HttpsProxyAgent(proxyUrl);
+}
 
 export function extractText(message: WAMessage): string {
   const content = normalizeMessageContent(message.message);
@@ -71,12 +120,23 @@ export class WhatsAppConnection implements Transport {
     fs.mkdirSync(this.config.authPath, { recursive: true, mode: 0o700 });
     const { state, saveCreds } = await useMultiFileAuthState(this.config.authPath);
 
-    let version: [number, number, number];
-    try {
-      version = (await fetchLatestBaileysVersion()).version;
-    } catch {
-      this.log('could not fetch latest WhatsApp Web version; using fallback');
-      version = FALLBACK_VERSION;
+    let version: [number, number, number] = FALLBACK_VERSION;
+    const latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+    if (latest.isLatest) {
+      version = latest.version;
+      this.log(`WhatsApp Web version ${version.join('.')} fetched live from web.whatsapp.com`);
+    } else {
+      const detail = latest.error instanceof Error
+        ? latest.error.message
+        : typeof latest.error === 'string'
+          ? latest.error
+          : 'unknown error';
+      this.log(`live WhatsApp Web version fetch failed (${redactText(detail)}); using fallback ${FALLBACK_VERSION.join('.')}`);
+    }
+
+    const agent = this.config.proxyUrl === null ? undefined : proxyAgent(this.config.proxyUrl);
+    if (this.config.proxyUrl !== null) {
+      this.log(`outbound proxy enabled (${new URL(this.config.proxyUrl).protocol.replace(':', '')}) for WhatsApp`);
     }
 
     const sock = makeWASocket({
@@ -87,6 +147,7 @@ export class WhatsAppConnection implements Transport {
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
+      ...(agent === undefined ? {} : { agent, fetchAgent: agent }),
     });
     const previous = this.sock;
     this.generation += 1;
@@ -133,7 +194,9 @@ export class WhatsAppConnection implements Transport {
 
       if (connection === 'close') {
         this.connected = false;
-        const status = lastDisconnect?.error instanceof Boom ? lastDisconnect.error.output?.statusCode : undefined;
+        const error = lastDisconnect?.error;
+        const status = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+        this.log(`whatsapp close: ${disconnectReason(error)}`);
         if (status === DisconnectReason.loggedOut) {
           this.log('session logged out; clearing credentials and exiting for a fresh pairing');
           for (const entry of fs.readdirSync(this.config.authPath)) {

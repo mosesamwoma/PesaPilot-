@@ -481,7 +481,10 @@ All values live in `.env` (see `.env.example`).
 | `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. `PP_PUBLIC_BASE_URL` must be `https://` with no path; plain `http://` is accepted only for localhost and private addresses. Locally use `localhost,127.0.0.1`. |
 | `PP_SUPPORT_CONTACT` | operator text | Shown in the consent message. |
 | `BOT_API_URL` | internal core URL | Must be `https`, or `http` on a private host. Locally `http://127.0.0.1:8001`. |
+| `BOT_PROXY_URL` | unset | Outbound proxy for the WhatsApp connection: `http://`, `https://` or `socks5://` (for example `socks5://host:1080`). Use when WhatsApp refuses a VPS/datacenter IP with close status 405 and no QR. Only the proxy scheme is logged, never credentials. |
 | `BOT_PAIRING_NUMBER` | unset | Pair by code instead of QR; digits only, no `+`. |
+
+The proxy applies only to the bot's WhatsApp traffic; the api, core, worker and nginx are unaffected. The bot also fetches its WhatsApp Web version from `web.whatsapp.com` at startup and logs the version used, falling back to a built-in constant with a clear log line if the fetch fails.
 
 ### AI (optional)
 
