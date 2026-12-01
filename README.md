@@ -148,8 +148,9 @@ The bot then prints a **QR code** (or pairing code) in its log. In WhatsApp open
 
 On a VPS that already runs nginx for other sites, leave Caddy off. The `api` container publishes on `127.0.0.1:8000` only, so nginx can proxy to it without exposing the app directly.
 
-1. Set `FORWARDED_ALLOW_IPS=*` in `.env` so the API reads the real client IP from `X-Forwarded-For`. If host port `8000` is already taken, also set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
-2. Add a site that forwards to the container. Keep `X-Forwarded-For` overwritten (`$remote_addr`, not `$proxy_add_x_forwarded_for`) so clients cannot spoof it:
+1. If the bundled Caddy was ever started on this machine, stop it first so it releases ports 80/443: `docker compose --profile caddy down` (data volumes are kept).
+2. Set `FORWARDED_ALLOW_IPS=*` in `.env` so the API reads the real client IP from `X-Forwarded-For`. If host port `8000` is already taken, also set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
+3. Add a site that forwards to the container. Keep `X-Forwarded-For` overwritten (`$remote_addr`, not `$proxy_add_x_forwarded_for`) so clients cannot spoof it:
 
 ```nginx
 server {
@@ -171,13 +172,13 @@ server {
 }
 ```
 
-3. Add HTTPS the way the rest of the server does it, for example:
+4. Add HTTPS the way the rest of the server does it, for example:
 
 ```bash
 sudo certbot --nginx -d pesapilot.duckdns.org
 ```
 
-4. Start the stack with `docker compose up -d --build` (no `--profile caddy`), then check:
+5. Start the stack with `docker compose up -d --build` (no `--profile caddy`), then check:
 
 ```bash
 curl -fsS -H 'Host: pesapilot.duckdns.org' http://127.0.0.1:8000/healthz
