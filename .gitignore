@@ -16,10 +16,15 @@ node_modules/
 dist/
 web_dist/
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
 .ruff_cache/
 .venv/
 venv/
+.coverage
+htmlcov/
+*.egg-info/
 *.log
 *.dump
 *.sql.gz
