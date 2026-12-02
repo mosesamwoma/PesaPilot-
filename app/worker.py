@@ -103,14 +103,23 @@ def fanout_budget_alerts() -> int:
     sent = 0
     for uid in db.list_users_for('budgets'):
         try:
-            alerts = analyzer_for(uid, 'pp_worker').check_budget_alerts()
+            analyzer = analyzer_for(uid, 'pp_worker')
+            alerts = analyzer.get_pending_budget_alerts()
         except Exception as exc:
             logger.warning('Budget check failed for %s: %s', uid, exc)
             continue
         for alert in alerts:
-            key = f"budget:{alert.get('category')}:{alert.get('alert_level')}:{alert.get('period_start')}"[:120]
-            if db.enqueue_outbox(uid, 'budget_alert', _clip(alert.get('message')), key):
-                sent += 1
+            key = f"budget:{alert['budget_id']}:{alert['alert_level']}:{alert['period_start']}"[:120]
+            try:
+                queued = db.enqueue_outbox(uid, 'budget_alert', _clip(alert.get('message')), key)
+                if queued or db.outbox_has(uid, key):
+                    analyzer.acknowledge_budget_alert(
+                        alert['budget_id'], alert['period_start'], alert['alert_level'], alert['amount_spent']
+                    )
+                if queued:
+                    sent += 1
+            except Exception as exc:
+                logger.warning('Budget alert enqueue failed for %s: %s', uid, exc)
     return sent
 
 

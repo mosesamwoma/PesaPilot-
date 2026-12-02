@@ -24,7 +24,7 @@ from app.api.deps import (
     too_many,
 )
 from app.config import database, env, env_int, public_base_url
-from src import assistant, chart_generator
+from src import assistant, chart_generator, local_qa
 from src.chat_common import (
     budget_status_text,
     daily_summary_text,
@@ -123,7 +123,7 @@ def _consent_text() -> str:
     return (
         'Welcome to PesaPilot-. I help you understand your M-Pesa spending.\n\n'
         'Your WhatsApp ID and transaction data stay on this server, tied to your account only. '
-        f'Questions are sent to an AI provider with your permission. Support: {SUPPORT_CONTACT}.\n\n'
+        f'Most questions are answered on this server. If the operator has switched on the optional AI service, free-form questions that need it are sent to an AI provider. Support: {SUPPORT_CONTACT}.\n\n'
         f'Reply "I AGREE" to consent to version {CONSENT_VERSION}.'
     )
 
@@ -149,53 +149,6 @@ def _usage_text() -> str:
         'To add a transaction, send your PIN, a dash and the full M-Pesa message, for example: '
         '1234-UFMD8OKA9Z Confirmed. Ksh100.00 paid to ...'
     )
-
-
-def _smalltalk_text(text: str) -> str:
-    if 'who are you' in text or 'what are you' in text:
-        return (
-            'I am PesaPilot-, your M-Pesa money assistant. I use your own transaction history to '
-            'show where your money goes, draw charts, forecast spending, watch budgets and answer '
-            'plain-English questions. Send "help" for the full list, or just ask me anything.'
-        )
-    if text.startswith(('thank you', 'thanks')):
-        return 'You are welcome. Ask me anything about your spending whenever you like.'
-    if 'how are you' in text:
-        return 'I am good and ready. Ask me about your money, or send "help" to see what I can do.'
-    return 'Hey! Send "help" to see what I can do, or ask me a question about your M-Pesa spending.'
-
-
-def _recent_transaction_text(analyzer, count: int) -> str:
-    txs = analyzer.db.get_transactions(days=None, limit=count)
-    if not txs:
-        return 'No transactions recorded yet. Send "upload" to import your SMS backup.'
-    heading = 'Your last transaction:' if len(txs) == 1 else f'Your last {len(txs)} transactions:'
-    lines = [heading]
-    for tx in txs:
-        amount = float(tx.get('amount') or 0)
-        received = str(tx.get('type') or '').lower() == 'credit'
-        verb = 'Received' if received else 'Paid'
-        who = str(tx.get('recipient') or '').strip() or 'unknown'
-        when = str(tx.get('timestamp') or '')[:16]
-        line = f'{verb} KES {amount:,.2f} {"from" if received else "to"} {who}'
-        category = str(tx.get('merchant_category') or '').strip()
-        if category:
-            line += f' ({category})'
-        line += f' on {when}'
-        fee = float(tx.get('transaction_cost') or 0)
-        if fee:
-            line += f' · fee KES {fee:,.2f}'
-        lines.append(line)
-    lines.append('Send "summary" for totals, or ask any other question for more detail.')
-    return '\n'.join(lines)
-
-
-NO_AI_TEXT = (
-    'Free-form questions need the AI service, which is not switched on for this server. '
-    'These work without it: today, week, month, budgets, anomalies, and requests such as '
-    '"pie chart of my spending", "forecast the next 14 days", "financial health score", '
-    '"recurring payments" and "how long will my money last". Send "help" for the full list.'
-)
 
 
 def _normalize(result: Reply) -> Out:
@@ -249,15 +202,22 @@ def _answer_question(uid: str, question: str) -> Reply:
         return ['Please include a question, for example: how much did I spend on food?']
     analyzer = analyzer_for(uid, 'pp_worker')
     ai_enabled = bool(analyzer.groq.available)
-    if not ai_enabled and detect_intent(question)[0] in ('ask', 'budget_plan', 'invest'):
-        return [NO_AI_TEXT]
-    try:
-        limit_ai(uid)
-    except HTTPException:
-        return ['You are sending questions too quickly. Please wait a minute.']
-    db = _db()
-    if ai_enabled and LLM_DAILY_LIMIT > 0 and not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
-        return ["You have used today's question allowance. Try again tomorrow."]
+    intent = detect_intent(question)[0]
+    if intent == 'ask':
+        frame = analyzer.get_frame()
+        local = local_qa.answer(frame, question)
+        if local is not None:
+            return [_clip(local.text)]
+        if not ai_enabled:
+            return [_clip(local_qa.fallback_text(frame))]
+    if ai_enabled and intent in ('ask', 'budget_plan', 'invest'):
+        try:
+            limit_ai(uid)
+        except HTTPException:
+            return ['You are sending questions too quickly. Please wait a minute.']
+        db = _db()
+        if LLM_DAILY_LIMIT > 0 and not db.consume_llm_quota(uid, LLM_DAILY_LIMIT):
+            return ["You have used today's question allowance. Try again tomorrow."]
     if not _heavy.acquire(timeout=25):
         return ['I am busy with other requests. Please try again in a minute.']
     try:
@@ -390,13 +350,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     analyzer = analyzer_for(uid, 'pp_worker')
     intent, arg = detect_intent(lowered)
     if intent == 'smalltalk':
-        return [_smalltalk_text(lowered)]
-    if intent == 'last_transaction':
-        try:
-            count = max(1, min(int(arg or '1'), 10))
-        except ValueError:
-            count = 1
-        return [_recent_transaction_text(analyzer, count)]
+        return [local_qa.smalltalk_reply(lowered) or 'Hello! Send "help" to see what I can do.']
     if lowered.startswith('set budget'):
         parsed, error = parse_set_budget(stripped)
         if error or not parsed:
@@ -430,6 +384,13 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if lowered in ('month', 'monthly', 'monthly summary'):
         return [_clip(period_summary_text(analyzer.get_period_report('monthly'), 'monthly'))]
 
+    if intent == 'ask':
+        frame = analyzer.get_frame()
+        local = local_qa.answer(frame, stripped)
+        if local is not None:
+            return [_clip(local.text)]
+        if not analyzer.groq.available:
+            return [_clip(local_qa.fallback_text(frame))]
     return _gate(db, uid, row, 'ask:' + stripped)
 
 
@@ -513,14 +474,18 @@ def inbound(payload: InboundPayload, request: Request, _=Depends(require_interna
     else:
         uid = identified['user_id']
 
-    row = db.get_user_row(uid)
-    if row is None:
-        return _empty('Your account is no longer available.')
-    audit(uid, 'inbound', {'message_id': payload.message_id[:60]}, role='pp_worker')
-    if row.get('status') == 'active':
-        out = _normalize(_handle_active(db, uid, row, payload.text))
-    else:
-        out = Out(replies=_handle_pending(db, uid, row, payload.text))
+    try:
+        row = db.get_user_row(uid)
+        if row is None:
+            return _empty('Your account is no longer available.')
+        audit(uid, 'inbound', {'message_id': payload.message_id[:60]}, role='pp_worker')
+        if row.get('status') == 'active':
+            out = _normalize(_handle_active(db, uid, row, payload.text))
+        else:
+            out = Out(replies=_handle_pending(db, uid, row, payload.text))
+    except Exception:
+        db._execute('DELETE FROM inbound_dedupe WHERE message_id = %s', (payload.message_id,), user_id=None)
+        raise
     return {
         'replies': [_clip(r) for r in out.replies if _clip(r)][:5],
         'images': out.images[:1],

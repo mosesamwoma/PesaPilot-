@@ -338,7 +338,9 @@ def render_cashflow(ctx: Ctx) -> Dict:
                            ha='right' if len(frame) > 8 else 'center')
     ctx.ax.set_ylabel('KES')
     thousands(ctx.ax)
-    ctx.ax.legend(ncol=3)
+    top = float(max(frame['Income'].max(), frame['Spending'].max(), 1.0))
+    ctx.ax.set_ylim(min(float(frame['Net'].min()) * 1.25, -top * 0.05), top * 1.22)
+    ctx.ax.legend(ncol=3, loc='upper center', frameon=False)
     ctx.style()
     kept = float(frame['Net'].sum())
     best, worst = frame['Net'].idxmax(), frame['Net'].idxmin()
@@ -385,6 +387,12 @@ def render_waterfall(ctx: Ctx) -> Dict:
                 f"{fmt_value('amount', top.iloc[0])}; you ended {'with ' + fmt_value('amount', net) + ' left' if net >= 0 else fmt_value('amount', -net) + ' short'}.")
 
 
+def _date_axis(ax, max_ticks: int = 8) -> None:
+    locator = mdates.AutoDateLocator(minticks=3, maxticks=max_ticks)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+
+
 def _pie_series(ctx: Ctx) -> pd.Series:
     key = ctx.key if ctx.key not in ('date', 'week', 'month', 'hour') else 'merchant_category'
     metric = 'amount' if ctx.metric == 'average' else ctx.metric
@@ -413,8 +421,13 @@ def render_pie(ctx: Ctx, donut: bool = False) -> Dict:
         ctx.ax.text(0, 0.08, fmt_value(ctx.metric, total), ha='center', va='center', fontsize=15 if ctx.standalone else 11,
                     fontweight='bold', color=ctx.theme['text'])
         ctx.ax.text(0, -0.14, 'total', ha='center', va='center', fontsize=9, color=ctx.theme['muted'])
-    ctx.ax.legend(wedges, [f"{clean_text(k, 22)}  ({v / total * 100:.0f}%)" for k, v in series.items()],
-                  loc='center left', bbox_to_anchor=(1.0, 0.5), frameon=False, labelcolor=ctx.theme['text'], fontsize=9)
+    labels = [f"{clean_text(k, 22)}  ({v / total * 100:.0f}%)" for k, v in series.items()]
+    if ctx.standalone:
+        ctx.ax.legend(wedges, labels, loc='center left', bbox_to_anchor=(1.0, 0.5), frameon=False,
+                      labelcolor=ctx.theme['text'], fontsize=9)
+    else:
+        ctx.ax.legend(wedges, labels, loc='upper center', bbox_to_anchor=(0.5, 0.0), ncol=3, frameon=False,
+                      labelcolor=ctx.theme['text'], fontsize=8, columnspacing=1.0, handlelength=1.0)
     ctx.style(despine=False)
     return _out(f"{clean_text(series.index[0])} is the largest share at {fmt_value(ctx.metric, series.iloc[0])} "
                 f"({series.iloc[0] / total * 100:.0f}%).")
@@ -608,7 +621,7 @@ def render_stacked_area(ctx: Ctx) -> Dict:
         raise ChartError("Need at least three time periods for a stacked area chart.")
     colors = palette(len(pivot.columns))
     ctx.ax.stackplot(pivot.index, pivot.T.values, labels=[clean_text(c, 18) for c in pivot.columns], colors=colors, alpha=0.9)
-    ctx.ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %y'))
+    _date_axis(ctx.ax)
     ctx.ax.set_ylabel('KES')
     thousands(ctx.ax)
     _legend_outside(ctx.ax, ctx.theme)
@@ -1041,8 +1054,7 @@ def render_line(ctx: Ctx, area: bool = False) -> Dict:
         ctx.ax.set_ylabel(f"{ctx.metric_label}")
         summary = (f"Peak: {peak_idx.strftime('%d %b %Y')} at {fmt_value(metric, daily.max())}. "
                    f"Average {fmt_value(metric, avg)} per {unit} across {len(daily)} {unit}s (quiet {unit}s included).")
-    ctx.ax.xaxis.set_major_formatter(mdates.DateFormatter('%d %b' if span <= 400 else '%b %y'))
-    ctx.ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=12))
+    _date_axis(ctx.ax)
     if ctx.standalone:
         ctx.fig.autofmt_xdate(rotation=45)
     ctx.ax.set_xlabel('')
@@ -1072,8 +1084,7 @@ def render_rolling(ctx: Ctx) -> Dict:
                         color=ctx.theme['accent2'])
     if daily.max() > 12 * max(float(daily.median()), 1.0):
         ctx.ax.set_ylim(0, float(daily.quantile(0.995)) * 1.35)
-    ctx.ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %y'))
-    ctx.ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=12))
+    _date_axis(ctx.ax)
     ctx.ax.set_ylabel(ctx.metric_label)
     thousands(ctx.ax)
     ctx.ax.legend(loc='upper left', ncol=2)
@@ -1096,8 +1107,7 @@ def render_cumulative(ctx: Ctx) -> Dict:
     ctx.ax.plot(days, spend.values, color=ctx.theme['bad'], linewidth=2.4, label='Money out')
     ctx.ax.fill_between(days, income.values, spend.values, where=income.values >= spend.values, color=ctx.theme['good'], alpha=0.14)
     ctx.ax.fill_between(days, income.values, spend.values, where=income.values < spend.values, color=ctx.theme['bad'], alpha=0.18)
-    ctx.ax.xaxis.set_major_formatter(mdates.DateFormatter('%b %y'))
-    ctx.ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=12))
+    _date_axis(ctx.ax)
     ctx.ax.set_ylabel('Cumulative KES')
     thousands(ctx.ax)
     ctx.ax.legend(loc='upper left')
@@ -1231,8 +1241,7 @@ def render_forecast(ctx: Ctx) -> Dict:
     ctx.ax.axvline(fut['date'].iloc[0] - pd.Timedelta(hours=12), color=ctx.theme['muted'], linestyle=':')
     cap = max(float(hist['amount'].quantile(0.97)) * 1.4, float(fut['upper'].max()) * 1.05)
     ctx.ax.set_ylim(0, cap)
-    ctx.ax.xaxis.set_major_formatter(mdates.DateFormatter('%d %b'))
-    ctx.ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=12))
+    _date_axis(ctx.ax)
     ctx.ax.set_ylabel('KES per day')
     thousands(ctx.ax)
     ctx.ax.legend(loc='upper left', ncol=2)
@@ -1342,6 +1351,7 @@ def render_overview(ctx: Ctx) -> Dict:
             ax.axis('off')
     for ax in axes.flat:
         ax.tick_params(labelsize=8)
+    fig.subplots_adjust(hspace=0.55, wspace=0.3, top=0.9, bottom=0.07, left=0.06, right=0.96)
     fig.suptitle(ctx.title, fontsize=17, fontweight='bold', color=ctx.theme['text'])
     ctx.ax = axes[0, 0]
     return {'summary': facts[0] if facts else 'Overview of your M-Pesa activity.', 'facts': facts}

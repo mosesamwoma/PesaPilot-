@@ -1,9 +1,9 @@
-CREATE TABLE context_key (
+CREATE TABLE IF NOT EXISTS context_key (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     key bytea NOT NULL CHECK (octet_length(key) = 32)
 );
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     wa_jid_enc text NOT NULL CHECK (char_length(wa_jid_enc) <= 400),
     status text NOT NULL DEFAULT 'pending_consent' CHECK (status IN ('pending_consent', 'active')),
@@ -26,15 +26,15 @@ CREATE TABLE users (
     created_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz
 );
-CREATE INDEX idx_users_status_created ON users(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at);
 
-CREATE TABLE user_identities (
+CREATE TABLE IF NOT EXISTS user_identities (
     wa_hash bytea PRIMARY KEY CHECK (octet_length(wa_hash) = 32),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
-CREATE INDEX idx_user_identities_user ON user_identities(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id);
 
-CREATE TABLE link_tokens (
+CREATE TABLE IF NOT EXISTS link_tokens (
     token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     purpose text NOT NULL CHECK (purpose IN ('upload', 'dashboard')),
@@ -42,17 +42,17 @@ CREATE TABLE link_tokens (
     used_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_link_tokens_user ON link_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_link_tokens_user ON link_tokens(user_id);
 
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
     token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
-CREATE TABLE join_codes (
+CREATE TABLE IF NOT EXISTS join_codes (
     code_hash bytea PRIMARY KEY CHECK (octet_length(code_hash) = 32),
     label text CHECK (char_length(label) <= 60),
     max_uses integer NOT NULL DEFAULT 1 CHECK (max_uses BETWEEN 1 AND 1000),
@@ -62,7 +62,7 @@ CREATE TABLE join_codes (
     CHECK (uses <= max_uses)
 );
 
-CREATE TABLE imports (
+CREATE TABLE IF NOT EXISTS imports (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     source text NOT NULL DEFAULT 'xml' CHECK (source IN ('xml', 'browser')),
@@ -82,11 +82,11 @@ CREATE TABLE imports (
     completed_at timestamptz,
     UNIQUE (id, user_id)
 );
-CREATE INDEX idx_imports_user_created ON imports(user_id, created_at DESC);
-CREATE UNIQUE INDEX idx_imports_user_file ON imports(user_id, file_hash)
+CREATE INDEX IF NOT EXISTS idx_imports_user_created ON imports(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_imports_user_file ON imports(user_id, file_hash)
     WHERE file_hash IS NOT NULL AND status IN ('open', 'running', 'done');
 
-CREATE TABLE import_batches (
+CREATE TABLE IF NOT EXISTS import_batches (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     import_id uuid NOT NULL,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -101,9 +101,9 @@ CREATE TABLE import_batches (
     UNIQUE (import_id, seq),
     FOREIGN KEY (import_id, user_id) REFERENCES imports (id, user_id) ON DELETE CASCADE
 );
-CREATE INDEX idx_import_batches_claim ON import_batches(status, created_at) WHERE status IN ('pending', 'processing');
+CREATE INDEX IF NOT EXISTS idx_import_batches_claim ON import_batches(status, created_at) WHERE status IN ('pending', 'processing');
 
-CREATE TABLE transactions (
+CREATE TABLE IF NOT EXISTS transactions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     transaction_id text NOT NULL CHECK (transaction_id ~ '^[A-Z0-9]{10}$'),
@@ -120,11 +120,11 @@ CREATE TABLE transactions (
     UNIQUE (user_id, transaction_id),
     UNIQUE (id, user_id)
 );
-CREATE INDEX idx_transactions_user_time ON transactions(user_id, occurred_at DESC);
-CREATE INDEX idx_transactions_user_category ON transactions(user_id, category);
-CREATE INDEX idx_transactions_import ON transactions(import_id) WHERE import_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_transactions_user_time ON transactions(user_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_category ON transactions(user_id, category);
+CREATE INDEX IF NOT EXISTS idx_transactions_import ON transactions(import_id) WHERE import_id IS NOT NULL;
 
-CREATE TABLE budgets (
+CREATE TABLE IF NOT EXISTS budgets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     category text NOT NULL CHECK (category ~ '^[a-z]{3,20}$'),
@@ -136,7 +136,7 @@ CREATE TABLE budgets (
     UNIQUE (id, user_id)
 );
 
-CREATE TABLE budget_alerts (
+CREATE TABLE IF NOT EXISTS budget_alerts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     budget_id uuid NOT NULL,
@@ -147,7 +147,7 @@ CREATE TABLE budget_alerts (
     FOREIGN KEY (budget_id, user_id) REFERENCES budgets (id, user_id) ON DELETE CASCADE
 );
 
-CREATE TABLE anomaly_baselines (
+CREATE TABLE IF NOT EXISTS anomaly_baselines (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     merchant_category text NOT NULL CHECK (merchant_category ~ '^[a-z]{3,20}$'),
@@ -160,7 +160,7 @@ CREATE TABLE anomaly_baselines (
     UNIQUE (user_id, merchant_category)
 );
 
-CREATE TABLE anomalies (
+CREATE TABLE IF NOT EXISTS anomalies (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     tx_id uuid NOT NULL,
@@ -175,9 +175,9 @@ CREATE TABLE anomalies (
     UNIQUE (user_id, tx_id, model),
     FOREIGN KEY (tx_id, user_id) REFERENCES transactions (id, user_id) ON DELETE CASCADE
 );
-CREATE INDEX idx_anomalies_user_created ON anomalies(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_anomalies_user_created ON anomalies(user_id, created_at DESC);
 
-CREATE TABLE outbox (
+CREATE TABLE IF NOT EXISTS outbox (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind text NOT NULL CHECK (kind ~ '^[a-z_]{3,30}$'),
@@ -191,22 +191,22 @@ CREATE TABLE outbox (
     sent_at timestamptz,
     UNIQUE (user_id, dedupe_key)
 );
-CREATE INDEX idx_outbox_claim ON outbox(status, available_at) WHERE status IN ('pending', 'sending');
+CREATE INDEX IF NOT EXISTS idx_outbox_claim ON outbox(status, available_at) WHERE status IN ('pending', 'sending');
 
-CREATE TABLE inbound_dedupe (
+CREATE TABLE IF NOT EXISTS inbound_dedupe (
     message_id text PRIMARY KEY CHECK (char_length(message_id) <= 200),
     seen_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_inbound_dedupe_seen ON inbound_dedupe(seen_at);
+CREATE INDEX IF NOT EXISTS idx_inbound_dedupe_seen ON inbound_dedupe(seen_at);
 
-CREATE TABLE audit_log (
+CREATE TABLE IF NOT EXISTS audit_log (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     at timestamptz NOT NULL DEFAULT now(),
     user_id uuid,
     event text NOT NULL CHECK (char_length(event) <= 60),
     meta jsonb NOT NULL DEFAULT '{}'::jsonb
 );
-CREATE INDEX idx_audit_log_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS idx_audit_log_at ON audit_log(at);
 
 ALTER TABLE context_key ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
@@ -225,7 +225,7 @@ ALTER TABLE outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inbound_dedupe ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 
-CREATE FUNCTION set_user_context(p_user_id uuid, p_signature text) RETURNS void
+CREATE OR REPLACE FUNCTION set_user_context(p_user_id uuid, p_signature text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -249,7 +249,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION current_user_id() RETURNS uuid
+CREATE OR REPLACE FUNCTION current_user_id() RETURNS uuid
     LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -270,45 +270,63 @@ BEGIN
 END;
 $$;
 
+DROP POLICY IF EXISTS users_self ON users;
 CREATE POLICY users_self ON users FOR SELECT TO pp_api
     USING (id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS users_service ON users;
 CREATE POLICY users_service ON users FOR ALL TO pp_worker USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS imports_self ON imports;
 CREATE POLICY imports_self ON imports FOR SELECT TO pp_api
     USING (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS imports_service ON imports;
 CREATE POLICY imports_service ON imports FOR SELECT TO pp_worker USING (true);
 
+DROP POLICY IF EXISTS import_batches_service ON import_batches;
 CREATE POLICY import_batches_service ON import_batches FOR ALL TO pp_worker USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS transactions_api ON transactions;
 CREATE POLICY transactions_api ON transactions FOR SELECT TO pp_api
     USING (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS transactions_worker ON transactions;
 CREATE POLICY transactions_worker ON transactions FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS transactions_query ON transactions;
 CREATE POLICY transactions_query ON transactions FOR SELECT TO pp_query
     USING (user_id = (SELECT current_user_id()));
 
+DROP POLICY IF EXISTS budgets_api ON budgets;
 CREATE POLICY budgets_api ON budgets FOR SELECT TO pp_api
     USING (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS budgets_worker ON budgets;
 CREATE POLICY budgets_worker ON budgets FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS budgets_query ON budgets;
 CREATE POLICY budgets_query ON budgets FOR SELECT TO pp_query
     USING (user_id = (SELECT current_user_id()));
 
+DROP POLICY IF EXISTS budget_alerts_api ON budget_alerts;
 CREATE POLICY budget_alerts_api ON budget_alerts FOR SELECT TO pp_api
     USING (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS budget_alerts_worker ON budget_alerts;
 CREATE POLICY budget_alerts_worker ON budget_alerts FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
 
+DROP POLICY IF EXISTS anomaly_baselines_worker ON anomaly_baselines;
 CREATE POLICY anomaly_baselines_worker ON anomaly_baselines FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS anomalies_worker ON anomalies;
 CREATE POLICY anomalies_worker ON anomalies FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
 
+DROP POLICY IF EXISTS outbox_worker ON outbox;
 CREATE POLICY outbox_worker ON outbox FOR SELECT TO pp_worker USING (true);
+DROP POLICY IF EXISTS inbound_dedupe_worker ON inbound_dedupe;
 CREATE POLICY inbound_dedupe_worker ON inbound_dedupe FOR ALL TO pp_worker USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS audit_insert ON audit_log;
 CREATE POLICY audit_insert ON audit_log FOR INSERT TO pp_api, pp_worker WITH CHECK (true);
 
-CREATE FUNCTION identify_user(p_hashes bytea[], p_jid_enc text)
+CREATE OR REPLACE FUNCTION identify_user(p_hashes bytea[], p_jid_enc text)
     RETURNS TABLE (out_user_id uuid, out_status text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -334,7 +352,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION register_user(p_hashes bytea[], p_jid_enc text, p_code text, p_open boolean, p_max_users integer)
+CREATE OR REPLACE FUNCTION register_user(p_hashes bytea[], p_jid_enc text, p_code text, p_open boolean, p_max_users integer)
     RETURNS TABLE (out_user_id uuid, out_outcome text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -380,7 +398,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
+CREATE OR REPLACE FUNCTION pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
     RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -421,7 +439,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION consume_llm_quota(p_user uuid, p_limit integer) RETURNS boolean
+CREATE OR REPLACE FUNCTION consume_llm_quota(p_user uuid, p_limit integer) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -443,7 +461,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION issue_link_token(p_user uuid, p_hash bytea, p_ttl_seconds integer, p_purpose text)
+CREATE OR REPLACE FUNCTION issue_link_token(p_user uuid, p_hash bytea, p_ttl_seconds integer, p_purpose text)
     RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -483,7 +501,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION peek_link_token(p_hash bytea, p_purpose text) RETURNS uuid
+CREATE OR REPLACE FUNCTION peek_link_token(p_hash bytea, p_purpose text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
     SELECT lt.user_id FROM link_tokens lt JOIN users u ON u.id = lt.user_id
@@ -491,7 +509,7 @@ AS $$
        AND lt.used_at IS NULL AND lt.expires_at > now() AND u.status = 'active'
 $$;
 
-CREATE FUNCTION consume_link_token(p_hash bytea, p_purpose text) RETURNS uuid
+CREATE OR REPLACE FUNCTION consume_link_token(p_hash bytea, p_purpose text) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -505,7 +523,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION exchange_link(p_link_hash bytea, p_session_hash bytea, p_session_ttl_seconds integer) RETURNS uuid
+CREATE OR REPLACE FUNCTION exchange_link(p_link_hash bytea, p_session_hash bytea, p_session_ttl_seconds integer) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -524,7 +542,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION resolve_session(p_hash bytea, p_ttl_seconds integer) RETURNS uuid
+CREATE OR REPLACE FUNCTION resolve_session(p_hash bytea, p_ttl_seconds integer) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -548,7 +566,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION delete_current_user() RETURNS boolean
+CREATE OR REPLACE FUNCTION delete_current_user() RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -562,7 +580,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION begin_import(p_user uuid, p_source text, p_file_hash bytea, p_file_name text,
+CREATE OR REPLACE FUNCTION begin_import(p_user uuid, p_source text, p_file_hash bytea, p_file_name text,
                              p_bytes_total bigint, p_max_transactions integer)
     RETURNS TABLE (out_import_id uuid, out_outcome text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
@@ -603,7 +621,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION append_import_batch(p_import uuid, p_user uuid, p_seq integer, p_message_count integer,
+CREATE OR REPLACE FUNCTION append_import_batch(p_import uuid, p_user uuid, p_seq integer, p_message_count integer,
                                     p_payload jsonb, p_rejected integer) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -641,7 +659,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION finalize_import(p_import uuid, p_user uuid) RETURNS void
+CREATE OR REPLACE FUNCTION finalize_import(p_import uuid, p_user uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -675,7 +693,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION start_import(p_import uuid, p_user uuid, p_messages_seen integer, p_rejected integer, p_duplicates integer)
+CREATE OR REPLACE FUNCTION start_import(p_import uuid, p_user uuid, p_messages_seen integer, p_rejected integer, p_duplicates integer)
     RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -700,7 +718,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION complete_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_inserted integer, p_duplicates integer)
+CREATE OR REPLACE FUNCTION complete_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_inserted integer, p_duplicates integer)
     RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -725,7 +743,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION fail_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_error text, p_max_attempts integer)
+CREATE OR REPLACE FUNCTION fail_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_error text, p_max_attempts integer)
     RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -747,7 +765,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION claim_import_batches(p_limit integer)
+CREATE OR REPLACE FUNCTION claim_import_batches(p_limit integer)
     RETURNS TABLE (out_id uuid, out_import_id uuid, out_user_id uuid, out_seq integer, out_payload jsonb, out_attempts integer)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -767,7 +785,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION list_users_for(p_kind text) RETURNS TABLE (out_user_id uuid)
+CREATE OR REPLACE FUNCTION list_users_for(p_kind text) RETURNS TABLE (out_user_id uuid)
     LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -783,7 +801,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION enqueue_outbox(p_user uuid, p_kind text, p_body text, p_dedupe_key text) RETURNS boolean
+CREATE OR REPLACE FUNCTION enqueue_outbox(p_user uuid, p_kind text, p_body text, p_dedupe_key text) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -799,7 +817,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION outbox_has(p_user uuid, p_dedupe_key text) RETURNS boolean
+CREATE OR REPLACE FUNCTION outbox_has(p_user uuid, p_dedupe_key text) RETURNS boolean
     LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -810,7 +828,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION claim_outbox(p_limit integer)
+CREATE OR REPLACE FUNCTION claim_outbox(p_limit integer)
     RETURNS TABLE (out_id bigint, out_user_id uuid, out_body text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -831,7 +849,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION ack_outbox(p_id bigint, p_delivered boolean) RETURNS boolean
+CREATE OR REPLACE FUNCTION ack_outbox(p_id bigint, p_delivered boolean) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -854,7 +872,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION purge_expired() RETURNS void
+CREATE OR REPLACE FUNCTION purge_expired() RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -910,7 +928,7 @@ GRANT SELECT, UPDATE ON import_batches TO pp_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anomaly_baselines TO pp_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anomalies TO pp_worker;
 GRANT SELECT ON outbox TO pp_worker;
-GRANT SELECT, INSERT ON inbound_dedupe TO pp_worker;
+GRANT SELECT, INSERT, DELETE ON inbound_dedupe TO pp_worker;
 GRANT INSERT ON audit_log TO pp_api, pp_worker;
 
 GRANT EXECUTE ON FUNCTION set_user_context(uuid, text) TO pp_api, pp_worker;

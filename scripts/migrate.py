@@ -161,26 +161,29 @@ def apply_schema(conn: Any, checksum: str) -> str:
     with conn.cursor() as cur:
         cur.execute("SELECT checksum FROM app.schema_migrations WHERE name = %s", (MIGRATION_NAME,))
         row = cur.fetchone()
-        if row is not None:
-            if row[0] == checksum:
-                conn.rollback()
-                return "already applied"
-            raise RuntimeError(
-                "schema/0001_init.sql changed after it was applied. This project ships one schema file: "
-                "recreate the database, or apply the difference by hand and update app.schema_migrations."
-            )
-        cur.execute("SELECT to_regclass('app.users') IS NOT NULL")
-        if cur.fetchone()[0]:
-            raise RuntimeError("app.users exists but no migration is recorded; refusing to continue")
+        upgrade = row is not None
+        if upgrade and row[0] == checksum:
+            conn.rollback()
+            return "already applied"
+        if not upgrade:
+            cur.execute("SELECT to_regclass('app.users') IS NOT NULL")
+            if cur.fetchone()[0]:
+                raise RuntimeError("app.users exists but no migration is recorded; refusing to continue")
         cur.execute("SET LOCAL ROLE pp_owner")
         cur.execute("SET LOCAL search_path = app, pg_catalog")
         cur.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
         cur.execute("RESET ROLE")
-        cur.execute(
-            "INSERT INTO app.schema_migrations (name, checksum) VALUES (%s, %s)", (MIGRATION_NAME, checksum)
-        )
+        if upgrade:
+            cur.execute(
+                "UPDATE app.schema_migrations SET checksum = %s, applied_at = now() WHERE name = %s",
+                (checksum, MIGRATION_NAME),
+            )
+        else:
+            cur.execute(
+                "INSERT INTO app.schema_migrations (name, checksum) VALUES (%s, %s)", (MIGRATION_NAME, checksum)
+            )
     conn.commit()
-    return "applied"
+    return "upgraded" if upgrade else "applied"
 
 
 def seed(conn: Any) -> None:

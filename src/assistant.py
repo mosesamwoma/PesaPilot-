@@ -2,8 +2,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from src import chart_generator
-from src.analyzer import LLM_UNAVAILABLE_MESSAGE, MpesaAnalyzer
+from src import chart_generator, local_qa
+from src.analyzer import MpesaAnalyzer
 from src.chat_common import (
     budget_status_text, clean_response, daily_summary_text, detect_intent, forecast_header, help_text,
     is_safe_question, is_valid_question_length, parse_days_from_question, parse_forecast_horizon, parse_set_budget,
@@ -94,6 +94,9 @@ def answer(az: MpesaAnalyzer, question: str, dark: bool = False, dashboard: bool
     q = question.lower()
     intent, arg = detect_intent(question)
 
+    if intent == 'smalltalk':
+        return Reply(local_qa.smalltalk_reply(question) or 'Hello! Ask me anything about your spending.', intent=intent)
+
     if intent == 'set_budget':
         parsed, problem = parse_set_budget(question)
         if parsed is None:
@@ -158,12 +161,16 @@ def answer(az: MpesaAnalyzer, question: str, dark: bool = False, dashboard: bool
         return Reply(_runway_text(az.get_runway()), intent=intent)
 
     if intent == 'budget_plan':
+        if not az.groq.available:
+            return Reply(local_qa.budget_plan_fallback(az.get_frame()), intent=intent)
         context = az.build_context_string(days=30)
-        return Reply(clean_response(az.groq.budget_plan(context=context) or LLM_UNAVAILABLE_MESSAGE), intent=intent)
+        return Reply(clean_response(az.groq.budget_plan(context=context) or local_qa.budget_plan_fallback(az.get_frame())), intent=intent)
 
     if intent == 'invest':
+        if not az.groq.available:
+            return Reply(local_qa.invest_fallback(az.get_frame()), intent=intent)
         context = az.build_context_string(days=30)
-        return Reply(clean_response(az.groq.investment_advice(context=context) or LLM_UNAVAILABLE_MESSAGE), intent=intent)
+        return Reply(clean_response(az.groq.investment_advice(context=context) or local_qa.invest_fallback(az.get_frame())), intent=intent)
 
     if intent == 'forecast':
         horizon = parse_forecast_horizon(q, default=7)
@@ -181,6 +188,13 @@ def answer(az: MpesaAnalyzer, question: str, dark: bool = False, dashboard: bool
         except Exception as e:
             logger.error(f"Summary error: {e}")
             return Reply("Could not generate summary. Please try again.", intent=intent)
+
+    frame = az.get_frame()
+    local = local_qa.answer(frame, question)
+    if local is not None:
+        return Reply(local.text, intent=local.intent)
+    if not az.groq.available:
+        return Reply(local_qa.fallback_text(frame), intent='ask')
 
     result = az.ask_question(question)
     return Reply(clean_response(result.get('analysis') or 'No response'), sql=result.get('sql', ''),

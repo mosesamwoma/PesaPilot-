@@ -83,14 +83,6 @@ RUNWAY_KEYWORDS = [
 ]
 
 SUMMARY_COMMAND_RE = re.compile(r'\bsummary\b')
-SMALLTALK_RE = re.compile(
-    r'^(?:hey|hello|hi|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|who\s+are\s+you|'
-    r'what\s+are\s+you|thank\s+you|thanks)[?!.\s]*$',
-    re.IGNORECASE,
-)
-LAST_TRANSACTION_RE = re.compile(
-    r'\b(?:my\s+)?(?:last|latest|most\s+recent|recent)\s+(?P<count>\d{1,2}\s+)?(?:transaction|payment|transfer)s?\b'
-)
 DAILY_COMMAND_RE = re.compile(
     r"^\s*(?:(?:my|the|give me|show me)\s+)*(?:daily|today(?:'s)?)(?:\s+(?:summary|overview|report|spending))?\s*\??\s*$"
 )
@@ -433,16 +425,14 @@ def detect_intent(question: str) -> Tuple[str, Optional[str]]:
         return 'anomalies', None
     if q.strip('?!. ') in ('help', 'commands', 'menu') or 'what can you do' in q:
         return 'help', None
-    if SMALLTALK_RE.match(q):
+    from src import local_qa
+    if local_qa.is_smalltalk(q):
         return 'smalltalk', None
     if DAILY_COMMAND_RE.match(q):
         return 'daily', None
     kind = period_report_kind(q)
     if kind:
         return 'period', kind
-    last = LAST_TRANSACTION_RE.search(q)
-    if last:
-        return 'last_transaction', (last.group('count') or '1').strip()
     if EXPLICIT_CHART_RE.search(q):
         return 'chart', None
     if matches_any_keyword(q, HEALTH_KEYWORDS):

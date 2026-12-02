@@ -10,13 +10,13 @@ Users link their SMS history once, then chat: ask questions in plain language, g
 
 ## Features
 
-- **Ask naturally**: "Top 5 expenses?", "How much to Safaricom?", "forecast the next 14 days".
+- **Ask naturally, no AI needed**: "my last 5 spending", "how much did I send to Kelvin", "what is my balance", "compare this month with last month". Typos are forgiven.
 - **Charts as images**: pie, line, treemap, heatmap, forecast, overview and more.
 - **Reports**: today, week, month, 90 days, all time, with optional automatic weekly and monthly delivery.
 - **Budgets and alerts**: category budgets (weekly or monthly) with WhatsApp warnings.
 - **Insights**: financial health score, recurring payments, cash runway, anomalies, forecasts.
 - **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time import.
-- **Works mostly without AI**: charts, summaries, budgets, forecasts, health score, recurring payments, cash runway and anomaly detection need no API key. Free-form questions and AI wording need `GROQ_API_KEY`; without it the bot says so instead of failing.
+- **Works fully without AI**: questions, charts, summaries, budgets, forecasts, health score, recurring payments, cash runway and anomaly detection all run on your own server. `GROQ_API_KEY` is optional and only adds free-form wording for questions the built-in engine cannot parse.
 
 ## How it works
 
@@ -28,7 +28,7 @@ flowchart LR
     W[worker<br/>imports, summaries, alerts] --> D
     W -->|outbox| C
     C -->|outbox claim| B
-    U -->|one time upload link| X[caddy, HTTPS]
+    U -->|one time upload link| X[nginx, HTTPS]
     X --> A[api<br/>FastAPI]
     A --> D
 ```
@@ -37,10 +37,10 @@ flowchart LR
 | --- | --- | --- |
 | `bot` | Holds the WhatsApp session (Baileys). Forwards direct messages to `core`, sends replies, charts and scheduled messages. Never touches the database. | `9100` (health) |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. | `8001` |
-| `api` | The only public service (behind Caddy). Serves the one-time upload page, dashboard and session API. | `8000` |
+| `api` | The only public service (behind nginx). Serves the one-time upload page, dashboard and session API. | `8000` |
 | `worker` | Processes uploaded batches, queues weekly/monthly summaries and budget alerts, purges expired data. | none |
 | `migrate` | Creates roles and schema, seeds secrets. Also runs the `admin` tool. | none |
-| `caddy` | Optional (`--profile caddy`): TLS, request size limits, security headers. Skip it if the server already runs nginx. | 80 / 443 |
+| `nginx` | Runs on the host, not in Compose. Terminates TLS, limits request size and rate, adds security headers and proxies to `api`. | 80 / 443 |
 
 PostgreSQL runs on the **host**, not in Compose. The Python services connect with different, least-privilege roles.
 
@@ -49,7 +49,7 @@ PostgreSQL runs on the **host**, not in Compose. The Python services connect wit
 Your history gets into the server in exactly one way, once.
 
 1. The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes.
-2. They upload the XML export from **[SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore)** by Ritesh Sahu on that page. This is the **only** supported backup app and XML format — exports from other apps are not accepted.
+2. They upload their *SMS Backup & Restore* XML file on that page.
 3. When every transaction is stored, the account is **sealed**: no upload page, no browser import, no dashboard import. The database itself refuses to issue another upload token.
 4. After that, data can only be added on WhatsApp: send your PIN, a dash, then the M-Pesa message.
 
@@ -71,7 +71,7 @@ Your history gets into the server in exactly one way, once.
 
 - A Linux server with **Docker** and the **Compose plugin**.
 - **PostgreSQL 13+ on the host**, with the `pgcrypto` extension available (bundled with the main package or `postgresql-contrib`).
-- A **domain name** pointing at the server (Caddy issues the certificate automatically).
+- A **domain name** pointing at the server, and **nginx** with certbot (or any TLS setup you already use).
 - A phone number for the bot's WhatsApp account.
 
 ### 1. Prepare PostgreSQL
@@ -114,9 +114,8 @@ Then edit `.env`:
 
 | Set | Value |
 | --- | --- |
-| `PP_DOMAIN` | your domain, e.g. `pesa.example.com` (required by Compose even when you use nginx) |
-| `PP_PUBLIC_BASE_URL` | same domain with `https://` |
-| `PP_ALLOWED_HOSTS` | the domain |
+| `PP_PUBLIC_BASE_URL` | your domain with `https://`, e.g. `https://pesa.example.com` |
+| `PP_ALLOWED_HOSTS` | the bare domain, e.g. `pesa.example.com` |
 | `PP_SUPPORT_CONTACT` | shown in the consent message |
 | `GROQ_API_KEY` | optional, enables AI wording |
 | `BOT_PAIRING_NUMBER` | optional, link by pairing code instead of QR (digits only, no `+`) |
@@ -132,34 +131,33 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
-Caddy is an optional profile, so the command above starts `migrate`, `api`, `core`, `worker` and `bot` only. On a server that already runs nginx, keep it that way and follow [Using an existing nginx](#using-an-existing-nginx-shared-server) below instead of adding `--profile caddy`.
+This starts `migrate`, `api`, `core`, `worker` and `bot`. Then put nginx in front of `api` as described below.
 
-To use the bundled Caddy (nothing else may occupy ports 80/443):
+On first start the bot prints a **QR code** (or pairing code) in its log. In WhatsApp open **Linked devices** and link it. The session lives in the `baileys` volume, so it survives restarts.
 
-```bash
-docker compose --profile caddy up -d --build
-```
+#### nginx in front of the api
 
-`migrate` runs first: it creates the roles, the `app` schema and the invite code, applies `schema/0001_init.sql`, and verifies the context key in `.env` matches the one stored in the database.
+The `api` container publishes on `127.0.0.1:8000` only, so nginx on the host is the single public entry point and the app is never exposed directly.
 
-The bot then prints a **QR code** (or pairing code) in its log. In WhatsApp open **Linked devices** and link it. The session is stored in the `baileys` volume, so it survives restarts.
-
-#### Using an existing nginx (shared server)
-
-On a VPS that already runs nginx for other sites, leave Caddy off. The `api` container publishes on `127.0.0.1:8000` only, so nginx can proxy to it without exposing the app directly.
-
-1. If the bundled Caddy was ever started on this machine, stop it first so it releases ports 80/443: `docker compose --profile caddy down` (data volumes are kept).
-2. Set `FORWARDED_ALLOW_IPS=*` in `.env` so the API reads the real client IP from `X-Forwarded-For`. If host port `8000` is already taken, also set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
-3. Add a site that forwards to the container. Keep `X-Forwarded-For` overwritten (`$remote_addr`, not `$proxy_add_x_forwarded_for`) so clients cannot spoof it:
+1. Leave `FORWARDED_ALLOW_IPS` empty in `.env`. The built-in default trusts only the Docker gateway that nginx arrives through. If host port `8000` is taken, set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
+2. Create `/etc/nginx/sites-available/pesapilot`. `X-Forwarded-For` is overwritten with `$remote_addr`, never appended, so clients cannot spoof their address:
 
 ```nginx
+limit_req_zone $binary_remote_addr zone=pesapilot:10m rate=10r/s;
+
 server {
     listen 80;
-    server_name pesapilot.duckdns.org;
+    server_name pesapilot.example.com;
 
     client_max_body_size 25m;
+    server_tokens off;
+
+    location /internal/ {
+        return 404;
+    }
 
     location / {
+        limit_req zone=pesapilot burst=30 nodelay;
         proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -168,26 +166,28 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+        client_body_timeout 120s;
     }
 }
 ```
 
-4. Add HTTPS the way the rest of the server does it, for example:
+3. Enable it and add HTTPS. Certbot rewrites the server block to listen on 443 and redirects port 80:
 
 ```bash
-sudo certbot --nginx -d pesapilot.duckdns.org
+sudo ln -s /etc/nginx/sites-available/pesapilot /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d pesapilot.example.com
 ```
 
-5. Start the stack with `docker compose up -d --build` (no `--profile caddy`), then check:
+4. Optionally add HSTS inside the 443 server block once HTTPS works: `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`. The application already sends its own CSP, frame, referrer and content-type headers.
+5. Check the whole path:
 
 ```bash
-curl -fsS -H 'Host: pesapilot.duckdns.org' http://127.0.0.1:8000/healthz
-curl -fsS https://pesapilot.duckdns.org/healthz
+curl -fsS -H 'Host: pesapilot.example.com' http://127.0.0.1:8000/healthz
+curl -fsS https://pesapilot.example.com/healthz
 ```
 
-`PP_DOMAIN` is still required by Compose even without Caddy; set it to the same hostname.
-
-> ⚠️ Never change the api publish to `8000:8000` while `FORWARDED_ALLOW_IPS=*` is set: anyone could then fake `X-Forwarded-For` and dodge rate limits.
+> Never change the api publish to `8000:8000` or set `FORWARDED_ALLOW_IPS=*` while the port is public: anyone could then fake `X-Forwarded-For` and dodge rate limits.
 
 #### Small servers (1–2 GB RAM)
 
@@ -216,7 +216,7 @@ git pull
 docker compose up -d --build
 ```
 
-`schema/0001_init.sql` is applied once and recorded with a checksum. Editing it afterwards is **refused**, not silently ignored. Treat it as frozen once you have users; later changes need a new, hand-written migration.
+`schema/0001_init.sql` is the only schema file. Every statement in it is safe to run again, so when its checksum changes `migrate` re-applies it and records the new checksum (`0001_init.sql: upgraded`). Existing rows are never dropped. Keep new statements idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`, `ADD COLUMN IF NOT EXISTS`), and back up before changing columns.
 
 ---
 
@@ -233,7 +233,6 @@ alias pp-admin='docker compose run --rm migrate admin'
 | Task | Command |
 | --- | --- |
 | Start / rebuild everything | `docker compose up -d --build` |
-| Start with the bundled Caddy (ports 80/443 must be free) | `docker compose --profile caddy up -d --build` |
 | See what's running | `docker compose ps` |
 | Stop (keeps data and WhatsApp session) | `docker compose down` |
 | Restart one service | `docker compose restart bot` |
@@ -426,7 +425,33 @@ Everything is typed in WhatsApp. Anything that isn't a command is treated as a q
 | `help` | The full list. |
 | anything else | A question: "what did I spend on food last month?", "pie chart of my spending", "forecast the next 14 days", "financial health score". Charts arrive as images. Asks for PIN, then stays unlocked for 15 minutes. |
 
-Free-form questions call the Groq API when `GROQ_API_KEY` is set. Only the question text and computed aggregates are sent, **never raw messages**. Each user has a daily allowance (`PP_LLM_DAILY_LIMIT`). `**bold**` in replies is converted to WhatsApp's `*bold*`.
+### Ask anything
+
+A built-in engine answers plain-English questions from your own data, with no external service and no PIN prompt for these answers (they never leave the server):
+
+| You say | You get |
+| --- | --- |
+| `who are you`, `hello`, `what can you do` | Introduction and examples |
+| `my last transaction`, `last 5 spending`, `latest 3 received` | The most recent matching transactions with date and balance |
+| `first transaction` | Your earliest transaction |
+| `biggest payments last month`, `smallest 3 payments` | Ranked list |
+| `how much did I spend on food this week` | Total, count, average, top categories |
+| `how much did I send to Mary` | Total across everyone matching the name, all time |
+| `when did I last pay Rocky` | Date and amount of the most recent match |
+| `how many transactions this week` | Count and total |
+| `average spending per day` | Per-day and per-transaction average |
+| `what is my balance` | Latest balance and when it was recorded |
+| `fees I paid` | Total M-Pesa charges |
+| `compare this month with last month` | Both totals and the percentage change |
+| `top 5 places I spend on`, `top categories` | Ranked recipients or categories |
+| `which day do I spend the most` | Weekday and busiest day |
+| `budget plan`, `where should I invest` | A plan built from your latest 30 days, even without AI |
+
+Periods understood include `today`, `yesterday`, `this week`, `last month`, `last 10 days`, `in October` and `all time`. If a name matches nobody, the bot says so instead of guessing. Anything it cannot parse gets example questions built from your own top category and recipient.
+
+When `GROQ_API_KEY` is set, the same engine answers first and only the leftover free-form questions go to the AI. Only the question text and computed aggregates are sent, **never raw messages**. Each user has a daily allowance (`PP_LLM_DAILY_LIMIT`). `**bold**` in replies is converted to WhatsApp's `*bold*`.
+
+PIN prompts remain for upload, dashboard, charts, forecasts, AI questions, PIN change and deletion.
 
 ## Local dashboard
 
@@ -435,7 +460,7 @@ A Streamlit dashboard (charts, forecasts, budgets, anomalies) for the **operator
 ```bash
 pip install -r requirements.txt
 
-# Offline, from an SMS Backup & Restore XML export, no database
+# Offline, from an SMS export, no database
 DASHBOARD_PASSWORD=choose-one DASHBOARD_XML=data/raw/sms.xml \
   streamlit run dashboard/app.py --server.address 127.0.0.1
 
@@ -468,7 +493,7 @@ All values live in `.env` (see `.env.example`).
 | `PP_JOIN_CODE`, `PP_JOIN_CODE_MAX_USES`, `PP_JOIN_CODE_TTL_DAYS` | generated, `1`, `30` | Bootstrap invite code (at least 8 characters). |
 | `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
 | `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
-| `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise Caddy's limit if you change it. |
+| `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise `client_max_body_size` in nginx if you change it. |
 | `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. `0` = no application cap. |
 | `PP_AI_PER_MIN` | `20` | AI questions per user per minute. `0` = unlimited. |
 | `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. `0` = unlimited. |
@@ -480,7 +505,7 @@ All values live in `.env` (see `.env.example`).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PP_DOMAIN`, `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. `PP_PUBLIC_BASE_URL` must be `https://` with no path; plain `http://` is accepted only for localhost and private addresses. Locally use `localhost,127.0.0.1`. |
+| `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` | required in production | Host guard rejects unknown `Host` headers. `PP_PUBLIC_BASE_URL` must be `https://` with no path; plain `http://` is accepted only for localhost and private addresses. Locally use `localhost,127.0.0.1`. |
 | `PP_SUPPORT_CONTACT` | operator text | Shown in the consent message. |
 | `BOT_API_URL` | internal core URL | Must be `https`, or `http` on a private host. Locally `http://127.0.0.1:8001`. |
 | `BOT_PROXY_URL` | unset | Outbound proxy for the WhatsApp connection: `http://`, `https://` or `socks5://` (for example `socks5://host:1080`). Use when WhatsApp refuses a VPS/datacenter IP with close status 405 and no QR. Only the proxy scheme is logged, never credentials. |
@@ -492,12 +517,12 @@ The proxy applies only to the bot's WhatsApp traffic; the api, core, worker and 
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GROQ_API_KEY` | unset | Without it, charts, reports, budgets, forecasts and anomalies still work; free-form questions and AI wording are disabled. With it, **Ask AI** turns plain English into SQL (with automatic self-repair if the first query fails) and answers from your real numbers. Question text and computed summaries, which may include recipient names, are sent to Groq. |
+| `GROQ_API_KEY` | unset | Without it, everything still works through the built-in engine; only questions it cannot parse get example suggestions instead of an AI answer. With it, **Ask AI** turns plain English into SQL (with automatic self-repair if the first query fails) and answers from your real numbers. Question text and computed summaries, which may include recipient names, are sent to Groq. |
 | `LLM_MODEL_FAST`, `LLM_MODEL_SMART` | `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Fast model for routine answers, larger model for harder ones. Passed through by Compose. |
 
 Set `PP_LLM_DAILY_LIMIT=0`, `PP_AI_PER_MIN=0` and `PP_INBOUND_PER_MIN=0` to remove the application-side question and message caps. Groq's own API quota/rate limits still apply, and heavy requests remain bounded by `PP_HEAVY_CONCURRENCY` (default `3`) so one vCPU is not overwhelmed.
 
-Questions such as **"my last transaction"**, **"my last 3 transactions"** and **"latest payment"** are answered directly from the database and work with or without Groq. Any other question goes through Ask AI when the key is set.
+Questions the built-in engine understands (see [Ask anything](#ask-anything)) never reach Groq and do not use the daily allowance.
 
 ---
 
@@ -518,7 +543,7 @@ Any single layer can fail, so each one limits what the next has to trust.
 - Free-form questions become SQL via the model, then pass a pattern-based allow list, run read-only with a timeout as a role that can read only two tables, under RLS. Writes, functions, system catalogs and multiple statements are rejected.
 
 **Network and web**
-- Only Caddy publishes ports. `core` and `worker` are off the edge network and publish nothing; `/internal/*` is blocked at the edge.
+- Only nginx publishes public ports; `api` listens on `127.0.0.1`. `core` and `worker` are off the edge network and publish nothing; `/internal/*` is blocked at the edge.
 - Request bodies are capped (1 MB; 25 MB on the upload route), hosts allow-listed, rate limits apply per user and per IP, and responses carry CSP, HSTS, frame, referrer and MIME protections.
 - Upload links are single-use, expire in 15 minutes and are stored only as hashes. Uploaded XML is parsed without entity resolution or network access.
 - Keep `5432`, `8001` and `9100` private.
@@ -544,7 +569,7 @@ Afterwards `pp-admin users` should show `uploaded yes` and the stored count for 
 
 Also passing end to end: registration, consent, PIN setup, lockout and escalation, one-time upload and sealing, `PIN-message` entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
 
-**Not covered:** a live WhatsApp session, a real Docker build with Caddy certificate issuance, PostgreSQL versions other than 16, and live Groq calls.
+**Not covered:** a live WhatsApp session, a real Docker build and certbot certificate issuance, PostgreSQL versions other than 16, and live Groq calls.
 
 ## Troubleshooting
 
@@ -557,8 +582,8 @@ Also passing end to end: registration, consent, PIN setup, lockout and escalatio
 | No QR code in the bot log | Run `docker compose logs -f bot`; if the session is stale, [reset the WhatsApp link](#reset-the-whatsapp-link). |
 | Bot `/healthz` fails (bare metal) | WhatsApp isn't linked yet. |
 | Requests rejected with a host error | `PP_ALLOWED_HOSTS` doesn't include the host you're using. |
-| HTTPS certificate not issued | `PP_DOMAIN` must resolve to the server, with ports 80 and 443 open. |
-| Large uploads fail | Raise both `PP_UPLOAD_MAX_BYTES` and Caddy's 25 MB limit. |
+| HTTPS certificate not issued | The domain must resolve to the server, with ports 80 and 443 open, before running certbot. |
+| Large uploads fail | Raise both `PP_UPLOAD_MAX_BYTES` and nginx `client_max_body_size`. |
 | `psql` fails on `pesapilot-_db` | Quote the name: `psql "dbname=pesapilot-_db"`. |
 | Users unrecognised after editing `.env` | A key or token was rotated. Restore the originals. |
 | No AI wording in replies | `GROQ_API_KEY` unset, or the user hit `PP_LLM_DAILY_LIMIT`. |
