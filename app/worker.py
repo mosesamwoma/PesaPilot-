@@ -13,9 +13,9 @@ import pandas as pd
 
 from app.api.deps import analyzer_for, clip as _clip
 from app.config import database, env_int
-from src.chat_common import period_summary_text
+from src.chat_common import daily_summary_text, period_summary_text
 from src.security import install_log_redaction
-from src.timeutil import last_full_month, last_full_week
+from src.timeutil import last_full_month, last_full_week, now_nairobi
 
 install_log_redaction()
 logging.basicConfig(level=logging.INFO)
@@ -25,6 +25,7 @@ HEARTBEAT = pathlib.Path(os.getenv('PP_WORKER_HEARTBEAT', '/tmp/pp-worker-alive'
 BATCH_LIMIT = env_int('PP_IMPORT_BATCH_LIMIT', 10, 1, 20)
 FANOUT_SECONDS = env_int('PP_FANOUT_SECONDS', 300, 30, 86_400)
 POLL_SECONDS = 2
+DAILY_HOUR = env_int('PP_DAILY_SUMMARY_HOUR', 22, 0, 23)
 
 _running = True
 
@@ -90,6 +91,25 @@ def _fanout_period(kind: str, window) -> int:
     return sent
 
 
+def fanout_daily() -> int:
+    db = database('pp_worker')
+    dedupe = f'daily:{now_nairobi().date().isoformat()}'
+    sent = 0
+    for uid in db.list_users_for('daily'):
+        try:
+            if db.outbox_has(uid, dedupe):
+                continue
+            summary = analyzer_for(uid, 'pp_worker').db.get_today_summary()
+            if not summary or int(summary.get('total_transactions') or 0) == 0:
+                continue
+            body = _clip(daily_summary_text(summary, manual_sms_hint=False))
+            if body and db.enqueue_outbox(uid, 'daily_summary', body, dedupe):
+                sent += 1
+        except Exception as exc:
+            logger.warning('Daily fan-out failed for %s: %s', uid, exc)
+    return sent
+
+
 def fanout_weekly() -> int:
     return _fanout_period('weekly', last_full_week())
 
@@ -134,6 +154,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _stop)
     logger.info('PesaPilot worker started')
     next_fanout = 0.0
+    last_daily = None
     try:
         while _running:
             try:
@@ -146,6 +167,10 @@ def main() -> None:
                     database('pp_worker')._fetch_one('SELECT app.purge_expired() AS ok', (), user_id=None)
                     logger.info('Fan-out: %s weekly, %s monthly, %s budget alerts', weekly, monthly, alerts)
                     next_fanout = now + FANOUT_SECONDS
+                local = now_nairobi()
+                if local.hour >= DAILY_HOUR and last_daily != local.date():
+                    last_daily = local.date()
+                    logger.info('Daily 10 PM summaries queued: %s', fanout_daily())
                 HEARTBEAT.write_text(str(int(time.time())))
             except Exception as exc:
                 logger.exception('Worker loop error: %s', exc)

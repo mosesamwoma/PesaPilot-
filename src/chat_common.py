@@ -185,7 +185,7 @@ def help_text(dashboard: bool = False) -> str:
             "\n**ACCOUNT**:\n"
             "  • \"Upload\" → one-time private link for your SMS backup (closes once stored)\n"
             "  • \"Dashboard\" → private web dashboard link\n"
-            "  • \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
+            "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
         ),
         anomaly_page="",

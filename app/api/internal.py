@@ -46,7 +46,7 @@ PIN_RE = re.compile(r'^\d{4,12}$')
 CODE_RE = re.compile(r'^[A-Za-z0-9_-]{8,128}$')
 MANUAL_RE = re.compile(r'^\s*(\d{4,12})\s*[-\u2013\u2014]\s*([A-Za-z0-9]{10}\b.*)$', re.DOTALL)
 PIN_DASH_RE = re.compile(r'^\s*\d{4,12}\s*[-\u2013\u2014]')
-TOGGLE_RE = re.compile(r'^(weekly|monthly)\s+(on|off)$')
+TOGGLE_RE = re.compile(r'^(daily|weekly|monthly)\s+(on|off)$')
 WEAK_PINS = frozenset({
     '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321',
     '0123', '3210', '1212', '2580', '1122', '12345', '54321', '123456', '654321', '000000', '111111',
@@ -344,7 +344,8 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if toggle:
         enabled = toggle.group(2) == 'on'
         db.set_summary_flag(uid, toggle.group(1), enabled)
-        return [f'{toggle.group(1).title()} summaries are now {"on" if enabled else "off"}.']
+        note = ' You will get it every night at 10 PM.' if toggle.group(1) == 'daily' and enabled else ''
+        return [f'{toggle.group(1).title()} summaries are now {"on" if enabled else "off"}.{note}']
     if lowered.startswith('ask ') or lowered.startswith('/ask '):
         return _gate(db, uid, row, 'ask:' + stripped.split(None, 1)[1])
     analyzer = analyzer_for(uid, 'pp_worker')

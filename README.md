@@ -38,7 +38,7 @@ flowchart LR
 | `bot` | Holds the WhatsApp session (Baileys). Forwards direct messages to `core`, sends replies, charts and scheduled messages. Never touches the database. | `9100` (health) |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. | `8001` |
 | `api` | The only public service (behind nginx). Serves the one-time upload page, dashboard and session API. | `8000` |
-| `worker` | Processes uploaded batches, queues weekly/monthly summaries and budget alerts, purges expired data. | none |
+| `worker` | Processes uploaded batches, queues the 22:00 daily, weekly and monthly summaries and budget alerts, purges expired data. | none |
 | `migrate` | Creates roles and schema, seeds secrets. Also runs the `admin` tool. | none |
 | `nginx` | Runs on the host, not in Compose. Terminates TLS, limits request size and rate, adds security headers and proxies to `api`. | 80 / 443 |
 
@@ -387,7 +387,7 @@ Everything is typed in WhatsApp. Anything that isn't a command is treated as a q
 | `1234-<M-Pesa message>` | Adds one transaction. **Delete the chat message afterwards.** |
 | `today` | Today's money in and out. |
 | `week`, `month` | Last full week or month compared with the one before. |
-| `weekly on/off`, `monthly on/off` | Automatic summaries on Monday and the 1st of the month. |
+| `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries: every night at 22:00 Nairobi time (skipped on days with no transactions), on Monday, and on the 1st of the month. All three are off until you turn them on. |
 | `set budget food 5000`, `set budget transport 3000 weekly`, `budgets` | Budget goals and status. Warnings at the alert threshold and when passed. |
 | `anomalies` | Unusual transactions, with the reason for each. |
 | `dashboard` | Private link to a page with a data summary, export and account deletion (asks for PIN). |
@@ -470,7 +470,8 @@ All values live in `.env` (see `.env.example`).
 | `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. `0` = unlimited. |
 | `PP_INBOUND_GLOBAL_PER_MIN` | `1200` | Safety net across all users. `0` = unlimited (not recommended on small servers). |
 | `BOT_OUTBOX_PER_MINUTE`, `BOT_INBOUND_PER_MINUTE` | `20`, `10` | Bot-side rate limits. |
-| `PP_FANOUT_SECONDS` | `300` | How often the worker checks summaries and alerts. |
+| `PP_FANOUT_SECONDS` | `300` | How often the worker checks weekly and monthly summaries and alerts. |
+| `PP_DAILY_SUMMARY_HOUR` | `22` | Hour (0-23, Nairobi time) at which the daily summary is queued. The worker checks every 2 seconds, so it goes out at the start of that hour. |
 
 ### Public address and bot
 

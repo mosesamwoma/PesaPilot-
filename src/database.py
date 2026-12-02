@@ -1313,7 +1313,7 @@ Columns:
         if not uid:
             return None
         return self._fetch_one(
-            "SELECT id::text AS id, wa_jid_enc, status, consent_version, consent_at, weekly_summary, "
+            "SELECT id::text AS id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, "
             "monthly_summary, pin_hash, pin_failed_count, "
             "coalesce(pin_verified_until > now(), false) AS pin_verified, "
             "coalesce(pin_locked_until > now(), false) AS pin_locked, "
@@ -1397,7 +1397,7 @@ Columns:
         ) > 0
 
     def set_summary_flag(self, user_id: str, kind: str, enabled: bool) -> bool:
-        column = {'weekly': 'weekly_summary', 'monthly': 'monthly_summary'}.get(kind)
+        column = {'daily': 'daily_summary', 'weekly': 'weekly_summary', 'monthly': 'monthly_summary'}.get(kind)
         if column is None:
             return False
         return self._execute(

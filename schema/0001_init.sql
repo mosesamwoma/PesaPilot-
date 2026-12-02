@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
     created_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_summary boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at);
 
 CREATE TABLE IF NOT EXISTS user_identities (
@@ -789,7 +790,9 @@ CREATE OR REPLACE FUNCTION list_users_for(p_kind text) RETURNS TABLE (out_user_i
     LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 BEGIN
-    IF p_kind = 'weekly' THEN
+    IF p_kind = 'daily' THEN
+        RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active' AND u.daily_summary;
+    ELSIF p_kind = 'weekly' THEN
         RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active' AND u.weekly_summary;
     ELSIF p_kind = 'monthly' THEN
         RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active' AND u.monthly_summary;
@@ -907,13 +910,13 @@ REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 GRANT USAGE ON SCHEMA app TO pp_api, pp_worker, pp_query;
 
-GRANT SELECT (id, status, consent_version, consent_at, weekly_summary, monthly_summary,
+GRANT SELECT (id, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
               import_sealed_at, last_ingest_at, created_at) ON users TO pp_api;
-GRANT SELECT (id, wa_jid_enc, status, consent_version, consent_at, weekly_summary, monthly_summary,
+GRANT SELECT (id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
               pin_hash, pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
               pending_command_expires, pending_action, pending_action_expires, import_sealed_at,
               last_ingest_at, llm_used_on, llm_used_count, created_at, last_seen_at) ON users TO pp_worker;
-GRANT UPDATE (status, consent_version, consent_at, weekly_summary, monthly_summary, pin_hash,
+GRANT UPDATE (status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary, pin_hash,
               pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
               pending_command_expires, pending_action, pending_action_expires, last_seen_at) ON users TO pp_worker;
 
