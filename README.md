@@ -140,7 +140,7 @@ On first start the bot prints a **QR code** (or pairing code) in its log. In Wha
 The `api` container publishes on `127.0.0.1:8000` only, so nginx on the host is the single public entry point and the app is never exposed directly.
 
 1. Leave `FORWARDED_ALLOW_IPS` empty in `.env`. The built-in default trusts only the Docker gateway that nginx arrives through. If host port `8000` is taken, set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
-2. Create `/etc/nginx/sites-available/pesapilot`. `X-Forwarded-For` is overwritten with `$remote_addr`, never appended, so clients cannot spoof their address:
+2. The repository ships this config as `nginx.conf` in the project root. Edit `server_name` to your domain, then copy it to `/etc/nginx/sites-available/pesapilot`. `X-Forwarded-For` is overwritten with `$remote_addr`, never appended, so clients cannot spoof their address:
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=pesapilot:10m rate=10r/s;
@@ -174,6 +174,7 @@ server {
 3. Enable it and add HTTPS. Certbot rewrites the server block to listen on 443 and redirects port 80:
 
 ```bash
+sudo cp nginx.conf /etc/nginx/sites-available/pesapilot
 sudo ln -s /etc/nginx/sites-available/pesapilot /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d pesapilot.example.com
