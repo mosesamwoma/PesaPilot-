@@ -140,37 +140,7 @@ On first start the bot prints a **QR code** (or pairing code) in its log. In Wha
 The `api` container publishes on `127.0.0.1:8000` only, so nginx on the host is the single public entry point and the app is never exposed directly.
 
 1. Leave `FORWARDED_ALLOW_IPS` empty in `.env`. The built-in default trusts only the Docker gateway that nginx arrives through. If host port `8000` is taken, set `PP_API_PORT` (for example `8010`) and change `proxy_pass` to match.
-2. The repository ships this config as `nginx.conf` in the project root. Edit `server_name` to your domain, then copy it to `/etc/nginx/sites-available/pesapilot`. `X-Forwarded-For` is overwritten with `$remote_addr`, never appended, so clients cannot spoof their address:
-
-```nginx
-limit_req_zone $binary_remote_addr zone=pesapilot:10m rate=10r/s;
-
-server {
-    listen 80;
-    server_name pesapilot.example.com;
-
-    client_max_body_size 25m;
-    server_tokens off;
-
-    location /internal/ {
-        return 404;
-    }
-
-    location / {
-        limit_req zone=pesapilot burst=30 nodelay;
-        proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
-        client_body_timeout 120s;
-    }
-}
-```
-
+2. The repository ships the config as `nginx.conf` in the project root. Open it and set `server_name` to your domain. It limits request size and rate, hides the nginx version, returns 404 for `/internal/`, and overwrites `X-Forwarded-For` with `$remote_addr` (never appended) so clients cannot spoof their address.
 3. Enable it and add HTTPS. Certbot rewrites the server block to listen on 443 and redirects port 80:
 
 ```bash
