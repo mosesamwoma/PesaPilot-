@@ -128,12 +128,38 @@ def _consent_text() -> str:
     )
 
 
+BACKUP_APP_URL = 'https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore'
+
+
 def _welcome_text() -> str:
     return (
-        'You are all set. Send "upload" for a one-time private link to import your SMS backup. '
-        'After that, new transactions can only be added here by sending your PIN, a dash and the '
-        'M-Pesa message, for example 1234-UFMD8OKA9Z Confirmed. Send "help" for everything else.'
+        'You are all set. Next, load your M-Pesa history:\n'
+        f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
+        '2. In the app, back up your messages to an XML file on your phone.\n'
+        '3. Send "upload" here, enter your PIN and open the private one-time link to upload that file.\n'
+        'Only the XML made by that app is accepted. After the upload, new transactions are added by '
+        'sending your PIN, a dash and the M-Pesa message, for example 1234-UFMD8OKA9Z Confirmed. '
+        'Send "help" for everything else.'
     )
+
+
+def _need_upload_text() -> str:
+    return (
+        'I can answer once your M-Pesa history is loaded.\n'
+        f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
+        '2. Back up your messages to an XML file.\n'
+        '3. Send "upload" here, enter your PIN and use the private one-time link to upload it.'
+    )
+
+
+def _import_gate(db, uid: str, row: Dict) -> Optional[Reply]:
+    if row.get('import_sealed'):
+        return None
+    if db.import_in_progress(uid):
+        return ['Your upload is still being processed. Give it a minute, then ask again.']
+    if db.transaction_count(uid) > 0:
+        return None
+    return [_need_upload_text()]
 
 
 def _sealed_text() -> str:
@@ -278,6 +304,9 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
 
     manual = MANUAL_RE.match(sanitize_multiline(raw_text, 2000))
     if manual:
+        blocked = _import_gate(db, uid, row)
+        if blocked is not None:
+            return blocked
         return _manual_entry(db, uid, row, manual.group(1), manual.group(2))
     if PIN_DASH_RE.match(stripped):
         return [_usage_text()]
@@ -348,10 +377,13 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         return [f'{toggle.group(1).title()} summaries are now {"on" if enabled else "off"}.{note}']
     if lowered.startswith('ask ') or lowered.startswith('/ask '):
         return _gate(db, uid, row, 'ask:' + stripped.split(None, 1)[1])
-    analyzer = analyzer_for(uid, 'pp_worker')
     intent, arg = detect_intent(lowered)
     if intent == 'smalltalk':
         return [local_qa.smalltalk_reply(lowered) or 'Hello! Send "help" to see what I can do.']
+    blocked = _import_gate(db, uid, row)
+    if blocked is not None:
+        return blocked
+    analyzer = analyzer_for(uid, 'pp_worker')
     if lowered.startswith('set budget'):
         parsed, error = parse_set_budget(stripped)
         if error or not parsed:

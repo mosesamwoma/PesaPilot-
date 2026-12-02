@@ -159,7 +159,18 @@ def _consume(context, parser: MpesaParser, records: Dict[str, Dict[str, Any]], c
                 del parent[0]
 
 
+BACKUP_APP_ERROR = 'Only the XML backup made by the SMS Backup & Restore app is accepted.'
+
+
+def _require_backup_format(fileobj: BinaryIO) -> None:
+    head = fileobj.read(8192)
+    fileobj.seek(0)
+    if b'<smses' not in head or b'backup_set=' not in head:
+        raise ValueError(BACKUP_APP_ERROR)
+
+
 def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[List[Dict[str, Any]]], int, int, int]:
+    _require_backup_format(fileobj)
     parser = MpesaParser()
     records: Dict[str, Dict[str, Any]] = {}
     counters = [0, 0, 0]
@@ -178,6 +189,8 @@ def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[Li
     except etree.LxmlError as exc:
         raise ValueError('That file is not a valid SMS backup XML.') from exc
     messages_seen, rejected, duplicates = counters
+    if messages_seen == 0:
+        raise ValueError(BACKUP_APP_ERROR)
 
     ordered = sorted(records.values(), key=lambda row: (row['timestamp'], row['transaction_id']))
     if len(ordered) > max_transactions:

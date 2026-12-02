@@ -1449,6 +1449,15 @@ Columns:
         )
         return None if row is None else row.get('user_id')
 
+    def import_in_progress(self, user_id: str) -> bool:
+        row = self._fetch_one(
+            "SELECT EXISTS(SELECT 1 FROM app.imports WHERE user_id = %s::uuid "
+            "AND (status = 'running' OR (status = 'open' AND batches_received > 0))) AS busy",
+            (user_id,),
+            user_id=None,
+        )
+        return bool(row and row.get('busy'))
+
     def consume_link_token(self, token_hash: bytes, purpose: str) -> Optional[str]:
         row = self._fetch_one(
             "SELECT app.consume_link_token(%s::bytea, %s)::text AS user_id",
