@@ -44,12 +44,22 @@ flowchart LR
 
 PostgreSQL runs on the **host**, not in Compose. The Python services connect with different, least-privilege roles.
 
+## Get your XML file
+
+PesaPilot reads one kind of file: the XML backup created by **[SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore)** on Android.
+
+1. Install the app from Google Play and let it read your messages.
+2. Choose **Back up now**, keep **SMS** selected and save the backup to your phone.
+3. Open the `.xml` file it created (named like `sms-20261119141547.xml`) in the upload page that the bot sends you.
+
+Until this file is loaded, the bot answers only greetings, `help`, `upload`, `dashboard`, `pin`, `delete` and the summary toggles. Every question about money, chart, budget and manual transaction waits for the import, and the bot replies with these same steps. While an upload is still being processed it says so instead.
+
 ## The data rule
 
 Your history gets into the server in exactly one way, once.
 
 1. The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes.
-2. They upload their *SMS Backup & Restore* XML file on that page.
+2. They upload the XML file made by the [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore) app on that page. It is the only source accepted: the server checks the file header and rejects XML from any other app or tool.
 3. When every transaction is stored, the account is **sealed**: no upload page, no browser import, no dashboard import. The database itself refuses to issue another upload token.
 4. After that, data can only be added on WhatsApp: send your PIN, a dash, then the M-Pesa message.
 
