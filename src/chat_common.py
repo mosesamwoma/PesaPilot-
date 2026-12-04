@@ -49,7 +49,8 @@ CHART_TRIGGER_WORDS = [
     'histogram', 'distribution', 'variability', 'consistency', 'outlier', 'outliers',
     'violin', 'stacked', 'chart', 'graph', 'plot', 'diagram', 'visualize', 'visualise',
     'over days', 'over time', 'spending over', 'daily trend', 'weekly',
-    'merchants', 'top merchants', 'top recipients', 'recipients', 'top spending',
+    'top merchants', 'top recipients', 'top spending',
+    'what changed', 'spending changed', 'spending change', 'balance over time', 'balance trend', 'day of the month',
     'breakdown of', 'spending by', 'spending per', 'where did i spend', 'where did my money go',
     'how did i spend', 'proportion', 'percentage of my spending', 'compare my spending',
     'show me my spending', 'show my spending', 'transaction costs', 'transaction fees',
@@ -116,6 +117,9 @@ CATEGORY_SYNONYMS: Dict[str, List[str]] = {
     'entertainment': ['entertainment', 'movies', 'netflix', 'showmax', 'fun', 'leisure', 'games'],
     'savings': ['savings', 'saving', 'sacco', 'mmf', 'chama'],
     'business': ['business', 'stock', 'supplies', 'wholesale'],
+    'grooming': ['grooming', 'salon', 'barber', 'haircut', 'beauty'],
+    'housing': ['housing', 'rent', 'landlord'],
+    'merchants': ['merchants', 'merchant', 'till', 'tills', 'buy goods', 'lipa na mpesa'],
     'personal': ['personal', 'family', 'friends', 'people', 'send money', 'p2p'],
     'other': ['other', 'miscellaneous', 'misc'],
 }
@@ -179,11 +183,11 @@ def help_text(dashboard: bool = False) -> str:
         )
     return HELP_SECTIONS.format(
         manual_sms=(
-            "\n**ADD A TRANSACTION** (the only way to add data after your one-time upload):\n"
-            "  • Send your PIN, a dash, then the full M-Pesa message, e.g. 1234-UFMD8OKA9Z Confirmed...\n"
-            "  • Then delete that message from this chat, it contains your PIN\n"
+            "\n**ADD NEW TRANSACTIONS**:\n"
+            "  • Paste the full M-Pesa message here, then send your PIN when asked (a few messages at once also work)\n"
+            "  • Or send \"Upload\" and add a newer SMS Backup & Restore file: anything already stored is skipped\n"
             "\n**ACCOUNT**:\n"
-            "  • \"Upload\" → one-time private link for your SMS backup (closes once stored)\n"
+            "  • \"Upload\" → one-time private link for your SMS Backup & Restore XML (use it as often as you like)\n"
             "  • \"Dashboard\" → private web dashboard link\n"
             "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
@@ -307,7 +311,7 @@ def period_label(days: Optional[int]) -> str:
 def daily_summary_text(summary: Dict, manual_sms_hint: bool = True) -> str:
     if not summary or summary.get('total_transactions', 0) == 0:
         hint = (
-            "Add a transaction by sending your PIN, a dash and the M-Pesa message: 1234-UFMD8OKA9Z Confirmed..."
+            "Paste an M-Pesa message here, or send \"upload\" to add a newer SMS backup."
             if manual_sms_hint else "Start tracking by adding M-Pesa transactions."
         )
         return f"No transactions recorded today.\n\n{hint}"

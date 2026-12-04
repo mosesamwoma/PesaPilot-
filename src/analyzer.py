@@ -17,7 +17,7 @@ from src import forecasting
 from src import anomaly_detector
 from src import insights as insight_engine
 from src import budget_monitor
-from src.timeutil import report_window, since_nairobi, window_before
+from src.timeutil import report_window, since_nairobi, today_nairobi, window_before
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,24 @@ class MpesaAnalyzer:
                 ]
                 lines.append("Unusual transactions detected: " + "; ".join(anom_lines))
 
-            facts = insight_engine.facts_text(self.get_frame())
+            frame = self.get_frame()
+            if frame is not None and not frame.empty:
+                first_seen = pd.Timestamp(frame['timestamp'].min())
+                last_seen = pd.Timestamp(frame['timestamp'].max())
+                lines.insert(0, (
+                    f"Data coverage: {first_seen:%d %b %Y} to {last_seen:%d %b %Y}; today is {today_nairobi():%d %b %Y}. "
+                    "If the question is about a period after the last transaction, say the data has not been updated since then."
+                ))
+                latest = frame.sort_values('timestamp', ascending=False).head(5)
+                latest_lines = []
+                for _, tx in latest.iterrows():
+                    sign = '+' if bool(tx['is_income']) else '-'
+                    latest_lines.append(
+                        f"{pd.Timestamp(tx['timestamp']):%d %b %H:%M} {sign}KES {float(tx['amount']):,.0f} "
+                        f"{sanitize_for_prompt(tx['recipient'] or 'Unknown', 40)}"
+                    )
+                lines.append("Latest 5 transactions (newest first): " + "; ".join(latest_lines))
+            facts = insight_engine.facts_text(frame)
             if facts:
                 lines.append("Verified analytics (computed from the full M-Pesa history):\n" + facts)
 

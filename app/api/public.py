@@ -46,10 +46,6 @@ SESSION_TTL = env_int('PP_SESSION_TTL_SECONDS', 7200, 60, 7200)
 LINK_TTL = env_int('PP_LINK_TTL_SECONDS', 3600, 60, 3600)
 
 _TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{20,200}$')
-SEALED_MESSAGE = (
-    'Your SMS backup is already stored, so uploads are closed. '
-    'Add new transactions on WhatsApp by sending your PIN, a dash and the M-Pesa message.'
-)
 _exchange_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
 _upload_limiter = SlidingWindowLimiter(6, 300, max_keys=4096)
 
@@ -196,8 +192,6 @@ def me(uid: str = Depends(require_session)) -> Dict[str, Any]:
 def create_import(uid: str = Depends(require_session)) -> Dict[str, Any]:
     result = _db(uid).begin_import(uid, 'browser', None, 'browser-import', 0, MAX_IMPORT_MESSAGES)
     outcome = result.get('outcome')
-    if outcome == 'sealed':
-        raise HTTPException(status_code=409, detail=SEALED_MESSAGE)
     if outcome == 'busy':
         raise HTTPException(status_code=409, detail='An import is already in progress')
     if outcome == 'limit':
@@ -305,17 +299,12 @@ def upload_form(token: str, request: Request) -> HTMLResponse:
     uid = _db().peek_link_token(hash_token(token), 'upload')
     if not uid:
         return _error('This link has expired or was already used.', 'Link unavailable')
-    state = _db(uid)._fetch_one(
-        'SELECT import_sealed_at IS NOT NULL AS sealed FROM users WHERE id = %s::uuid', (uid,), user_id=uid,
-    )
-    if state and state.get('sealed'):
-        return _error(SEALED_MESSAGE, 'Uploads are closed', 409)
     safe = html.escape(token)
     return _page(
         'PesaPilot- upload',
         '<h1>Upload your SMS backup</h1>'
-        '<p>Choose the XML export from SMS Backup &amp; Restore. This can only be done once: after it is '
-        'stored, new transactions are added from WhatsApp with your PIN.</p>'
+        '<p>Choose the XML backup made by the SMS Backup &amp; Restore app. You can come back with a newer '
+        'backup at any time: transactions that are already stored are skipped and only new ones are added.</p>'
         f'<form method="post" action="/u/{safe}" enctype="multipart/form-data">'
         '<label for="file">SMS XML file</label> '
         '<input id="file" type="file" name="file" accept=".xml,text/xml,application/xml" required> '
@@ -332,7 +321,7 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
     if not _upload_limiter.hit(ip):
         raise too_many(_upload_limiter, ip)
     db = _db()
-    uid = await run_in_threadpool(db.consume_link_token, hash_token(token), 'upload')
+    uid = await run_in_threadpool(db.peek_link_token, hash_token(token), 'upload')
     if not uid:
         return _error('This link has expired or was already used.', 'Link unavailable')
 
@@ -358,8 +347,13 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
     except ValueError as exc:
         return _error(str(exc), 'File rejected')
     if not batches:
-        return _error('No M-Pesa transactions were found in this file. Request a new link and try again.',
+        return _error('No M-Pesa transactions were found in this file. Check that it is the SMS Backup & Restore XML '
+                      'that includes your M-Pesa messages, then try again with this same link.',
                       'Nothing to import')
+
+    claimed = await run_in_threadpool(db.consume_link_token, hash_token(token), 'upload')
+    if not claimed or str(claimed) != str(uid):
+        return _error('This link has expired or was already used.', 'Link unavailable')
 
     user_db = _db(uid)
     try:
@@ -372,8 +366,9 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
         return _error('The import could not be started. Request a new link and try again.', 'Server error', 500)
     outcome = started.get('outcome')
     import_id = started.get('import_id')
-    if outcome == 'sealed':
-        return _error(SEALED_MESSAGE, 'Uploads are closed', 409)
+    if outcome == 'same_file':
+        return _error('This exact file was already imported. Make a fresh backup in SMS Backup & Restore and upload that.',
+                      'Already imported', 409)
     if outcome == 'busy':
         return _error('Another import is already running for your account.', 'Import in progress', 409)
     if outcome == 'limit':
@@ -399,10 +394,11 @@ async def upload_file(token: str, request: Request, file: UploadFile = File(...)
     )
     stored = sum(len(b) for b in batches)
     body = (
-        f'<h1>Stored {stored} transactions</h1>'
-        f'<p>{rejected} messages were skipped and {duplicates} duplicates were merged. '
-        'Processing finishes in the background; this upload link is now closed for good. '
-        'To add new transactions later, send your PIN, a dash and the M-Pesa message on WhatsApp.</p>'
+        f'<h1>Upload received</h1>'
+        f'<p>Found {stored} M-Pesa transactions in this file. Ones you already had are skipped and only new ones '
+        f'are added; {rejected} other messages were ignored. '
+        'Processing finishes in the background and this link is now used up. '
+        'Next time, send "upload" on WhatsApp for a new link, or paste new M-Pesa messages in the chat.</p>'
     )
     if link_state == 'ok':
         body += f'<p><a href="/#t={html.escape(dashboard_token)}">Open your private dashboard</a></p>'

@@ -2,7 +2,7 @@
 
 **A private, multi-user M-Pesa assistant on WhatsApp.**
 
-Users link their SMS history once, then chat: ask questions in plain language, get charts, summaries, budgets, forecasts and anomaly alerts, and add new transactions by pasting an M-Pesa message with their PIN. Everything runs on a server you own, with one PostgreSQL database and no third-party database.
+Users load their SMS history from the SMS Backup & Restore app (and refresh it whenever they like), then chat: ask questions in plain language, get charts, summaries, budgets, forecasts and anomaly alerts, and add new transactions by pasting an M-Pesa message with their PIN. Everything runs on a server you own, with one PostgreSQL database and no third-party database.
 
 > "What did I spend on food last month?" → answer + chart, straight in WhatsApp.
 
@@ -11,11 +11,11 @@ Users link their SMS history once, then chat: ask questions in plain language, g
 ## Features
 
 - **Ask naturally, no AI needed**: "my last 5 spending", "how much did I send to Kelvin", "what is my balance", "compare this month with last month". Typos are forgiven.
-- **Charts as images**: pie, line, treemap, heatmap, forecast, overview and more.
-- **Reports**: today, week, month, 90 days, all time, with optional automatic weekly and monthly delivery.
+- **Charts as images**: more than 40 types, including pie, line, treemap, heatmap, forecast, overview, balance trend, weekday profile, day-of-month profile, category change and M-Pesa fees.
+- **Reports**: today, week, month, 90 days, all time, with a nightly 10 PM summary and optional weekly and monthly delivery.
 - **Budgets and alerts**: category budgets (weekly or monthly) with WhatsApp warnings.
 - **Insights**: financial health score, recurring payments, cash runway, anomalies, forecasts.
-- **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time import.
+- **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time upload links and a format check on every file.
 - **Works fully without AI**: questions, charts, summaries, budgets, forecasts, health score, recurring payments, cash runway and anomaly detection all run on your own server. `GROQ_API_KEY` is optional and only adds free-form wording for questions the built-in engine cannot parse.
 
 ## How it works
@@ -56,21 +56,16 @@ Until this file is loaded, the bot answers only greetings, `help`, `upload`, `da
 
 ## The data rule
 
-Your history gets into the server in exactly one way, once.
+Your history gets into the server in two ways, both behind your PIN.
 
-1. The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes.
-2. They upload the XML file made by the [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore) app on that page. It is the only source accepted: the server checks the file header and rejects XML from any other app or tool.
-3. When every transaction is stored, the account is **sealed**: no upload page, no browser import, no dashboard import. The database itself refuses to issue another upload token.
-4. After that, data can only be added on WhatsApp: send your PIN, a dash, then the M-Pesa message.
+1. **Upload.** The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes. They upload the XML made by the [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore) app. It is the only source accepted: the server checks the file header and rejects XML from any other app or tool. A rejected file does not use up the link.
+2. **Paste.** For one or a few new payments, the user pastes the full M-Pesa message in the chat. The bot asks for the PIN once (the unlock lasts for the session), then saves it. The PIN is never typed together with the message.
 
-```
-1234-UFMD8OKA9Z Confirmed. Ksh250.00 paid to JAVA HOUSE. on 18/11/26 at 6:15 PM. New M-PESA balance is Ksh1,200.50. Transaction cost, Ksh0.00.
-```
+Uploads can be repeated whenever the user likes, for example once a week. Every transaction has its M-Pesa code, and a code that is already stored is skipped, so a newer backup only adds what is new. The exact same file cannot be imported twice.
 
 - A wrong PIN saves nothing. Five wrong PINs lock the account for 15 minutes; each further failure doubles the lock, up to 24 hours. A correct PIN is also refused during a lock, so locks can't be used to test guesses.
-- A `PIN-message` does **not** unlock other commands. Only the PIN prompt does, for 15 minutes.
-- The reply reminds the user to delete the message, because it contains the PIN.
-- A failed or empty upload does not seal the account; request a new link.
+- Only the PIN prompt unlocks the session, for 15 minutes. The old `PIN-message` form does not unlock other commands, and its reply reminds the user to delete the message because it contains the PIN.
+- A failed or empty upload changes nothing, and a file that is rejected for its format keeps the link usable until it expires.
 - Duplicates are ignored by M-Pesa transaction ID, so nothing is counted twice.
 
 ---
@@ -160,7 +155,7 @@ sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d pesapilot.example.com
 ```
 
-4. Optionally add HSTS inside the 443 server block once HTTPS works: `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`. The application already sends its own CSP, frame, referrer and content-type headers.
+4. Do not add an HSTS header in nginx. The application already sends HSTS together with its CSP, frame, referrer and content-type headers, and a second copy would conflict.
 5. Check the whole path:
 
 ```bash
@@ -189,6 +184,30 @@ docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Wanji
 Share the printed code (shown once, stored only as a hash). The person messages the bot, sends the code, accepts consent, chooses a PIN, then sends `upload`.
 
 The bootstrap `PP_JOIN_CODE` from `.env` admits `PP_JOIN_CODE_MAX_USES` people (default 1).
+
+### Private repository
+
+When the repository is private, give the server a read-only deploy key instead of your password:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/pesapilot_deploy -N "" -C "pesapilot-prod"
+cat ~/.ssh/pesapilot_deploy.pub
+```
+
+Add the printed public key under the repository's **Settings, Deploy keys** with write access left **off**. Then point git at it:
+
+```bash
+cat >> ~/.ssh/config <<'EOF2'
+
+Host github-pesapilot
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/pesapilot_deploy
+    IdentitiesOnly yes
+EOF2
+chmod 600 ~/.ssh/config ~/.ssh/pesapilot_deploy
+git remote set-url origin git@github-pesapilot:mosesamwoma/PesaPilot-.git
+```
 
 ### 5. Update
 
@@ -236,15 +255,37 @@ alias pp-admin='docker compose run --rm migrate admin'
 | List invite codes and usage | `pp-admin codes` |
 | Mint an invite code | `pp-admin join-code --uses 1 --days 7 --label "Name"` |
 | Revoke **all** invite codes | `pp-admin revoke-codes` |
+| Reset a forgotten PIN (nothing else changes) | `pp-admin reset-pin --user <first 8 characters of the id>` |
 | Applied migration status | `docker compose run --rm migrate migrate --status` |
 
 (Without the alias, use `docker compose run --rm migrate admin <command>`.)
 
 ### Backup and restore
 
+`scripts/backup.sh` writes a verified, owner-only dump to `~/pesapilot-backups` and keeps the newest 14. It reads the database settings from `.env`, so it needs no extra configuration:
+
 ```bash
-# Backup (store the four secrets from .env SEPARATELY from the dump)
-sudo -u postgres pg_dump "pesapilot-_db" | gzip > pesapilot-$(date +%F).sql.gz
+./scripts/backup.sh
+```
+
+To run it every night at 02:30, add this line with `crontab -e` (adjust the path):
+
+```cron
+30 2 * * * /home/moses/PesaPilot-/scripts/backup.sh >> /home/moses/pesapilot-backup.log 2>&1
+```
+
+Set `PP_BACKUP_DIR`, `PP_BACKUP_KEEP` or `PP_BACKUP_REMOTE` (an `rsync` target such as `user@other-host:/backups/`) in the cron environment to change where copies go. Keep one copy off this server. Store the encryption keys from `.env` **separately** from the dumps, and test a restore once.
+
+By hand, the same thing is:
+
+```bash
+sudo -u postgres pg_dump -Fc "pesapilot-_db" > pesapilot-$(date +%F).dump
+```
+
+Restore a `.dump` file with `pg_restore` (a plain `.sql.gz` made by an older version of this README works with the `gunzip | psql` commands below):
+
+```bash
+sudo -u postgres pg_restore -c --if-exists -d "pesapilot-_db" pesapilot-YYYY-MM-DD.dump
 ```
 
 Restore on the same PostgreSQL server (the roles already exist):
@@ -393,11 +434,11 @@ Everything is typed in WhatsApp. Anything that isn't a command is treated as a q
 | Send | Result |
 | --- | --- |
 | an invite code | Starts registration. No account exists until a valid code is used. |
-| `upload` | One-time upload link (asks for PIN). Replies that uploads are closed once sealed. |
-| `1234-<M-Pesa message>` | Adds one transaction. **Delete the chat message afterwards.** |
+| `upload` | One-time upload link (asks for PIN). Use it as often as you like; stored transactions are skipped. |
+| *(paste an M-Pesa message)* | Saves it after the PIN unlock. Several messages pasted together are saved together. `1234-<message>` still works. |
 | `today` | Today's money in and out. |
 | `week`, `month` | Last full week or month compared with the one before. |
-| `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries: every night at 22:00 Nairobi time (skipped on days with no transactions), on Monday, and on the 1st of the month. All three are off until you turn them on. |
+| `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries: every night at 22:00 Nairobi time (on days with no new transactions it sends your latest balance and a nudge to refresh), on Monday, and on the 1st of the month. Daily is on for new accounts; weekly and monthly are off until you turn them on. |
 | `set budget food 5000`, `set budget transport 3000 weekly`, `budgets` | Budget goals and status. Warnings at the alert threshold and when passed. |
 | `anomalies` | Unusual transactions, with the reason for each. |
 | `dashboard` | Private link to a page with a data summary, export and account deletion (asks for PIN). |
@@ -547,9 +588,9 @@ Tested against `sms-20261119141547.xml` (5,573 messages) on PostgreSQL 16.15:
 | Non-transactions skipped (balance enquiries, Fuliza notices…) | 229 |
 | In-file duplicates merged | 6 |
 
-Afterwards `pp-admin users` should show `uploaded yes` and the stored count for that user.
+Afterwards `pp-admin users` should show `imported yes` and the stored count for that user.
 
-Also passing end to end: registration, consent, PIN setup, lockout and escalation, one-time upload and sealing, `PIN-message` entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
+Also passing end to end: registration, consent, PIN setup, lockout and escalation, repeatable uploads that skip stored transactions, pasted-message entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
 
 **Not covered:** a live WhatsApp session, a real Docker build and certbot certificate issuance, PostgreSQL versions other than 16, and live Groq calls.
 
@@ -572,6 +613,9 @@ Also passing end to end: registration, consent, PIN setup, lockout and escalatio
 
 ## Limits worth knowing
 
+- Categories come from the recipient and message wording. Payments to a till or Buy Goods number with no recognisable wording go to **merchants**, payments to phone numbers go to **personal**, and only what fits nothing else is **other**.
+- Forgotten PIN: an administrator runs `pp-admin reset-pin`. The user is then asked for a new PIN on WhatsApp. There is no self-service reset on purpose, because a PIN that anyone with the phone could reset would protect nothing.
+- Monitoring: point an uptime checker (for example UptimeRobot) at `https://your-domain/healthz`. It only proves the API is up. The bot's WhatsApp connection is visible in `docker compose logs bot`.
 - A very large account (100,000 transactions) makes charts and forecasts slow; heavy requests are limited to three at a time.
 - The bot answers direct chats only; groups are ignored.
 - The weekly summary covers the last full Monday–Sunday week, the monthly one the last full calendar month. Each is queued once, as soon as the worker sees the period has closed.

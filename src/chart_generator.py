@@ -42,6 +42,7 @@ _DEFAULT_DAYS = {
     'monthly_stack': 180, 'waterfall': 30, 'histogram': 90, 'kde': 90, 'ecdf': 90, 'box': 90, 'boxen': 90,
     'violin': 90, 'strip': 60, 'swarm': 60, 'ridge': 90, 'hexbin': 90, 'joint': 90, 'pair': 90, 'regression': 90,
     'correlation': 90, 'cluster': 90, 'hour_heatmap': 90, 'heatmap': 60, 'overview': 90, 'pareto': 60,
+    'balance': 90, 'weekday': 90, 'monthday': 180, 'slope': 60, 'fees': 180,
 }
 _DEFAULT_TOP_N = {'pie': 7, 'donut': 7, 'waffle': 7, 'radar': 8, 'treemap': 12}
 _GROUPED_TYPES = {
@@ -51,6 +52,11 @@ _GROUPED_TYPES = {
 _FULL_HISTORY_TYPES = {'forecast': 180, 'health': 365, 'recurring': 365}
 
 _TYPE_RULES: List[Tuple[str, str]] = [
+    (r'balance (?:trend|over time|history|chart|graph|line|curve)|(?:chart|graph|plot|show|draw).{0,25}\bbalance|running balance|wallet balance|how (?:has|did) my balance', 'balance'),
+    (r'(?:m-?pesa |transaction |withdrawal )(?:fees?|charges?|costs?)|fees? (?:chart|graph|over time|by month|per month)|(?:chart|graph|plot).{0,20}\b(?:fees|charges)\b|how much (?:am i|have i been) paying in (?:fees|charges)', 'fees'),
+    (r'weekday (?:chart|pattern|profile|spending)|(?:spend\w*|spent) (?:by|per|on each|for each) (?:weekday|day of (?:the )?week)|which (?:weekday|day of the week) do i spend|busiest day', 'weekday'),
+    (r'day of (?:the )?month|date of (?:the )?month|pay\s?day (?:pattern|chart|spending)|start of (?:the )?month|end of (?:the )?month|month ?day', 'monthday'),
+    (r'slope (?:chart|graph)|what changed|how (?:have|did) my (?:categories|spending) change|changed (?:between|compared)|spending changes?|category changes?|first half.*second half', 'slope'),
     (r'\bdonut|\bdoughnut', 'donut'),
     (r'\bpie\b', 'pie'),
     (r'tree\s?-?map', 'treemap'),
@@ -117,6 +123,9 @@ _CATEGORY_WORDS = {
     'shopping': r'shopping|clothes|retail',
     'banking': r'banking|bank charges',
     'business': r'business',
+    'grooming': r'grooming|salon|barber|haircut',
+    'housing': r'housing|rent|landlord',
+    'merchants': r'merchants?|tills?|buy goods',
 }
 
 _WORD_NUMBERS = {'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
@@ -142,6 +151,9 @@ _RELATED = {
     'stacked_area': ['monthly_stack', 'area', 'cashflow'], 'forecast': ['rolling', 'cashflow', 'health'],
     'health': ['recurring', 'forecast', 'cashflow'], 'recurring': ['health', 'calendar', 'donut'],
     'overview': ['health', 'forecast', 'calendar'],
+    'balance': ['cashflow', 'cumulative', 'forecast'], 'weekday': ['hour_heatmap', 'calendar', 'monthday'],
+    'monthday': ['weekday', 'calendar', 'line'], 'slope': ['monthly_stack', 'bar', 'cashflow'],
+    'fees': ['cashflow', 'recurring', 'bar'],
 }
 
 CHART_EXAMPLES = [
@@ -150,7 +162,8 @@ CHART_EXAMPLES = [
     "calendar heatmap of my spending", "heatmap of spending by hour and weekday", "money in vs money out by month",
     "where did my income go (waterfall)", "7-day moving average of spending", "forecast my spending next month",
     "financial health score chart", "recurring payments and habits", "correlation between categories",
-    "overview of my M-Pesa",
+    "overview of my M-Pesa", "my balance over time", "which weekday do I spend the most", "spending by day of the month",
+    "what changed in my spending", "how much M-Pesa fees did I pay",
 ]
 
 
@@ -158,7 +171,7 @@ def _spec_system_prompt() -> str:
     today = today_nairobi().isoformat()
     return f"""You convert a user's chart request about their M-Pesa transactions into JSON. Today is {today}.
 Return ONLY a JSON object, no prose, with these keys:
-- "chart_type": one of {list(CHART_TYPES)} or "auto" when the user did not name a chart. Meanings: bar/column/lollipop/pareto rank groups; pie/donut/treemap/waffle/radar show shares; line/area/rolling/cumulative/calendar show time; cashflow = money in vs out; waterfall = how income was spent; heatmap = category x weekday; hour_heatmap = weekday x hour; histogram/kde/ecdf/box/boxen/violin/strip/swarm/ridge show distribution of payment sizes; scatter/bubble/regression/hexbin/joint/pair/correlation/cluster show relationships; forecast/health/recurring/overview are smart reports.
+- "chart_type": one of {list(CHART_TYPES)} or "auto" when the user did not name a chart. Meanings: bar/column/lollipop/pareto rank groups; pie/donut/treemap/waffle/radar show shares; line/area/rolling/cumulative/calendar show time; cashflow = money in vs out; waterfall = how income was spent; heatmap = category x weekday; hour_heatmap = weekday x hour; histogram/kde/ecdf/box/boxen/violin/strip/swarm/ridge show distribution of payment sizes; scatter/bubble/regression/hexbin/joint/pair/correlation/cluster show relationships; balance = running M-Pesa balance over time; weekday = average spend per weekday; monthday = spend by day of the month; slope = how each category changed between the two halves of the period; fees = M-Pesa fees by month; forecast/health/recurring/overview are smart reports.
 - "metric": "amount" | "count" | "transaction_cost" | "average"
 - "group_by": "merchant_category" | "recipient" | "type" | "date" | "week" | "month" | "weekday" | "hour" | null
 - "transaction_type": "spending" | "income" | "all"
@@ -281,7 +294,9 @@ def _default_title(spec: Dict[str, Any]) -> str:
     chart = spec['chart_type']
     fixed = {
         'forecast': 'Spending forecast', 'health': 'Financial health scorecard', 'recurring': 'Recurring payments and habits',
-        'overview': 'Your M-Pesa overview', 'cashflow': 'Money in vs money out', 'waterfall': 'Where your income went',
+        'overview': 'Your M-Pesa overview', 'balance': 'Your M-Pesa balance over time', 'weekday': 'Which weekday costs you most',
+        'monthday': 'Spending by day of the month', 'slope': 'How your spending changed', 'fees': 'M-Pesa fees you paid',
+        'cashflow': 'Money in vs money out', 'waterfall': 'Where your income went',
         'histogram': 'How big are your payments?', 'calendar': 'Spending calendar', 'hour_heatmap': 'When you spend: weekday and hour',
         'correlation': 'Which categories move together', 'cluster': 'Category habits by weekday',
         'cumulative': 'Cumulative money in vs out', 'regression': 'Daily spending vs number of payments',
@@ -566,7 +581,24 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
             insight = analyzer.groq.chart_commentary(description if description else spec['title'], facts) or None
         except Exception as e:
             logger.debug(f"Chart commentary skipped: {type(e).__name__}")
-    return _result(fig, spec, summary=outcome['summary'], insight=insight, auto_reason=auto_reason, rows=len(df))
+    summary = outcome['summary']
+    note = _stale_note(analyzer)
+    if note:
+        summary = f"{summary} {note}"
+    return _result(fig, spec, summary=summary, insight=insight, auto_reason=auto_reason, rows=len(df))
+
+
+def _stale_note(analyzer) -> str:
+    try:
+        frame = analyzer.get_frame()
+        if frame is None or frame.empty:
+            return ''
+        last = pd.Timestamp(frame['timestamp'].max())
+        if (today_nairobi() - last.date()).days >= 3:
+            return f'Your data ends on {last:%d %b}, so the days since then look empty. Send "upload" for a newer backup.'
+    except Exception as exc:
+        logger.debug(f"Stale-data note skipped: {type(exc).__name__}")
+    return ''
 
 
 def _result(fig, spec: Dict[str, Any], summary: Optional[str] = None, error: Optional[str] = None,

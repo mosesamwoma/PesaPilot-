@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -47,15 +48,40 @@ def cmd_users(conn, _args) -> None:
     with conn.cursor() as cur:
         cur.execute(
             "SELECT u.id, u.status, u.created_at, u.last_seen_at, u.import_sealed_at IS NOT NULL, "
-            "u.weekly_summary, u.monthly_summary, (SELECT count(*) FROM app.transactions t WHERE t.user_id = u.id) "
+            "u.daily_summary, u.weekly_summary, u.monthly_summary, (SELECT count(*) FROM app.transactions t WHERE t.user_id = u.id) "
             "FROM app.users u ORDER BY u.created_at"
         )
         rows = cur.fetchall()
     print(f"{len(rows)} user(s)")
-    for uid, status, created, seen, sealed, weekly, monthly, count in rows:
+    for uid, status, created, seen, imported, daily, weekly, monthly, count in rows:
         seen_text = f"{seen:%Y-%m-%d}" if seen else "never"
         print(f"{uid}  {status:<15} created {created:%Y-%m-%d}  seen {seen_text}  "
-              f"transactions {count}  uploaded {'yes' if sealed else 'no'}  weekly {weekly}  monthly {monthly}")
+              f"transactions {count}  imported {'yes' if imported else 'no'}  daily {daily}  weekly {weekly}  monthly {monthly}")
+
+
+def cmd_reset_pin(conn, args) -> None:
+    prefix = args.user.strip().lower()
+    if not re.fullmatch(r"[0-9a-f-]{8,36}", prefix):
+        sys.exit("admin: give at least 8 characters of the user id shown by the users command")
+    with conn.cursor() as cur:
+        cur.execute("SELECT id::text FROM app.users WHERE status = 'active' AND id::text LIKE %s", (prefix + "%",))
+        rows = cur.fetchall()
+        if len(rows) != 1:
+            sys.exit(f"admin: {len(rows)} active users match that id; use more characters" if rows else "admin: no active user matches that id")
+        uid = rows[0][0]
+        cur.execute(
+            "UPDATE app.users SET pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL, "
+            "pending_command = 'resetpin', pending_command_expires = now() + interval '7 days' WHERE id = %s::uuid",
+            (uid,),
+        )
+        cur.execute(
+            "INSERT INTO app.outbox (user_id, kind, body, dedupe_key) VALUES (%s::uuid, 'pin_reset', %s, %s) "
+            "ON CONFLICT (user_id, dedupe_key) DO NOTHING",
+            (uid, "Your PIN was reset by the administrator. Send a new 4-12 digit PIN now to continue.",
+             "pinreset:" + secrets.token_hex(6)),
+        )
+    conn.commit()
+    print(f"PIN reset for {uid}. The user is asked for a new PIN on WhatsApp; nothing else about the account changed.")
 
 
 def main() -> int:
@@ -69,14 +95,21 @@ def main() -> int:
     sub.add_parser("codes")
     sub.add_parser("revoke-codes")
     sub.add_parser("users")
+    reset = sub.add_parser("reset-pin")
+    reset.add_argument("--user", required=True)
     args = parser.parse_args()
     if args.command == "join-code" and not (1 <= args.uses <= 1000 and 1 <= args.days <= 365):
         raise RuntimeError("--uses must be 1-1000 and --days 1-365")
     conn = migrate.connect()
     try:
-        {"join-code": cmd_join_code, "codes": cmd_codes, "revoke-codes": cmd_revoke, "users": cmd_users}[
-            args.command
-        ](conn, args)
+        commands = {
+            "join-code": cmd_join_code,
+            "codes": cmd_codes,
+            "revoke-codes": cmd_revoke,
+            "users": cmd_users,
+            "reset-pin": cmd_reset_pin,
+        }
+        commands[args.command](conn, args)
         return 0
     finally:
         conn.close()

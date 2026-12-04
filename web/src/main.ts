@@ -73,6 +73,10 @@ async function pollUntilDone(api: ApiClient, importId: string, onTick: (s: Impor
 
 async function runImport(api: ApiClient, file: File, status: HTMLElement, bar: HTMLProgressElement): Promise<ImportStatus> {
   if (file.size > MAX_FILE_BYTES) throw new ApiError(413, 'That file is too large.');
+  const head = await file.slice(0, 8192).text();
+  if (!head.includes('<smses') || !head.includes('backup_set=')) {
+    throw new ApiError(422, 'Only the XML backup made by the SMS Backup & Restore app is accepted.');
+  }
   const start = await api.createImport();
   const scanner = new SmsScanner();
   let seq = 0;
@@ -129,7 +133,7 @@ function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
   const bar = h('progress', { max: '1', value: '0' }) as HTMLProgressElement;
   const status = h('p', { class: 'muted', role: 'status' });
   const result = h('div');
-  const card = h('section', { class: 'card' }, h('h2', {}, 'Import M-Pesa history'), drop, bar, status, result);
+  const card = h('section', { class: 'card' }, h('h2', {}, 'Import or update M-Pesa history'), drop, bar, status, result);
   bar.hidden = true;
 
   const handle = async (file: File | undefined) => {
@@ -142,15 +146,14 @@ function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
       status.textContent = '';
       bar.hidden = true;
       const ok = outcome.status === 'done';
-      if (ok) drop.hidden = true;
       result.replaceChildren(
         h('p', { class: ok ? 'ok' : 'error' }, ok ? 'Import finished.' : 'Import failed.'),
         h('dl', {}, h('dt', {}, 'New transactions'), h('dd', {}, formatCount(outcome.inserted)),
           h('dt', {}, 'Already stored'), h('dd', {}, formatCount(outcome.duplicates)),
           h('dt', {}, 'Skipped messages'), h('dd', {}, formatCount(outcome.rejected))),
         h('p', {}, ok
-          ? 'Uploads are now closed. Go back to WhatsApp and send "today". To add new transactions later, send your PIN, a dash and the M-Pesa message.'
-          : 'Nothing was locked. Send "upload" on WhatsApp for a fresh link and try again.'),
+          ? 'Go back to WhatsApp and send "today". Next time, upload a newer backup here or paste new M-Pesa messages in the chat: anything already stored is skipped.'
+          : 'Send "upload" on WhatsApp for a fresh link and try again.'),
       );
       await refresh();
     } catch (error) {
@@ -172,11 +175,6 @@ function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
     void handle(event.dataTransfer?.files?.[0]);
   });
   return card;
-}
-
-function sealedCard(): HTMLElement {
-  return h('section', { class: 'card' }, h('h2', {}, 'History already stored'),
-    h('p', {}, 'Your SMS backup is stored and uploads are closed. To add a new transaction, send your PIN, a dash and the M-Pesa message on WhatsApp, for example 1234-UFMD8OKA9Z Confirmed. Then delete that message from the chat.'));
 }
 
 function accountCard(api: ApiClient): HTMLElement {
@@ -241,7 +239,7 @@ async function main(): Promise<void> {
       holder.replaceChildren(summaryCard(me));
       if (!rendered) {
         rendered = true;
-        importHolder.replaceChildren(me.import_sealed ? sealedCard() : importCard(api, refresh));
+        importHolder.replaceChildren(importCard(api, refresh));
       }
     } catch (error) {
       holder.replaceChildren(h('p', { class: 'error' }, explain(error)));

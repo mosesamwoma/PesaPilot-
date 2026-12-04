@@ -186,6 +186,14 @@ def apply_schema(conn: Any, checksum: str) -> str:
     return "upgraded" if upgrade else "applied"
 
 
+def fix_categories(conn: Any) -> int:
+    with conn.cursor() as cur:
+        cur.execute("UPDATE app.transactions SET category = 'merchants' WHERE type = 'payment' AND category = 'other'")
+        changed = cur.rowcount
+    conn.commit()
+    return int(changed)
+
+
 def seed(conn: Any) -> None:
     key = decode_key("PP_CONTEXT_KEY", env("PP_CONTEXT_KEY"))
     code = env("PP_JOIN_CODE").upper()
@@ -244,6 +252,9 @@ def main() -> int:
         prepare(conn)
         result = apply_schema(conn, hashlib.sha256(SCHEMA_FILE.read_bytes()).hexdigest())
         print(f"{MIGRATION_NAME}: {result}")
+        moved = fix_categories(conn)
+        if moved:
+            print(f"Re-sorted {moved} till payments from 'other' to 'merchants'.")
         seed(conn)
         print("Migrations complete; context key verified.")
         return 0

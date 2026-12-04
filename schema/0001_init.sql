@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
     created_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz
 );
-ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_summary boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_summary boolean NOT NULL DEFAULT true;
+ALTER TABLE users ALTER COLUMN daily_summary SET DEFAULT true;
 CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at);
 
 CREATE TABLE IF NOT EXISTS user_identities (
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS imports (
     completed_at timestamptz,
     UNIQUE (id, user_id)
 );
+ALTER TABLE imports ADD COLUMN IF NOT EXISTS notified_at timestamptz;
 CREATE INDEX IF NOT EXISTS idx_imports_user_created ON imports(user_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_imports_user_file ON imports(user_id, file_hash)
     WHERE file_hash IS NOT NULL AND status IN ('open', 'running', 'done');
@@ -466,8 +468,6 @@ CREATE OR REPLACE FUNCTION issue_link_token(p_user uuid, p_hash bytea, p_ttl_sec
     RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
-DECLARE
-    v_sealed timestamptz;
 BEGIN
     IF p_ttl_seconds < 60 OR p_ttl_seconds > 3600 THEN
         RAISE EXCEPTION 'invalid ttl';
@@ -478,14 +478,11 @@ BEGIN
     IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
         RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
     END IF;
-    SELECT import_sealed_at INTO v_sealed FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
+    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'inactive';
     END IF;
     IF p_purpose = 'upload' THEN
-        IF v_sealed IS NOT NULL THEN
-            RETURN 'sealed';
-        END IF;
         IF EXISTS (SELECT 1 FROM imports WHERE user_id = p_user AND status IN ('open', 'running')
                     AND updated_at > now() - interval '2 hours') THEN
             RETURN 'busy';
@@ -587,7 +584,6 @@ CREATE OR REPLACE FUNCTION begin_import(p_user uuid, p_source text, p_file_hash 
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
-    v_sealed timestamptz;
     v_id uuid;
 BEGIN
     IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
@@ -596,13 +592,15 @@ BEGIN
     IF p_source NOT IN ('xml', 'browser') THEN
         RAISE EXCEPTION 'invalid source';
     END IF;
-    SELECT import_sealed_at INTO v_sealed FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
+    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT NULL::uuid, 'inactive'::text;
         RETURN;
     END IF;
-    IF v_sealed IS NOT NULL THEN
-        RETURN QUERY SELECT NULL::uuid, 'sealed'::text;
+    IF p_file_hash IS NOT NULL AND EXISTS (
+        SELECT 1 FROM imports WHERE user_id = p_user AND file_hash = p_file_hash AND status IN ('open', 'running', 'done')
+    ) THEN
+        RETURN QUERY SELECT NULL::uuid, 'same_file'::text;
         RETURN;
     END IF;
     UPDATE imports SET status = 'closed', completed_at = now(), updated_at = now()
@@ -741,6 +739,26 @@ BEGIN
          WHERE id = p_import AND user_id = p_user;
     END IF;
     PERFORM finalize_import(p_import, p_user);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION claim_finished_imports(p_limit integer)
+    RETURNS TABLE (out_user_id uuid, out_import_id uuid, out_status text, out_inserted integer,
+                   out_duplicates integer, out_source text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE imports i SET notified_at = now()
+     WHERE i.id IN (
+        SELECT x.id FROM imports x
+         WHERE x.notified_at IS NULL AND x.status IN ('done', 'failed')
+           AND x.completed_at > now() - interval '1 day'
+         ORDER BY x.completed_at
+         LIMIT greatest(p_limit, 1)
+         FOR UPDATE SKIP LOCKED
+     )
+    RETURNING i.user_id, i.id, i.status, i.inserted, i.duplicates, i.source;
 END;
 $$;
 
@@ -952,6 +970,7 @@ GRANT EXECUTE ON FUNCTION consume_llm_quota(uuid, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION complete_import_batch(uuid, uuid, uuid, integer, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION fail_import_batch(uuid, uuid, uuid, text, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION claim_import_batches(integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION claim_finished_imports(integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION list_users_for(text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION enqueue_outbox(uuid, text, text, text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION outbox_has(uuid, text) TO pp_worker;

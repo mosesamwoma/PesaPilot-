@@ -63,7 +63,7 @@ _INCOME_WORDS = {
 }
 
 _GREETING_RE = re.compile(
-    r"^(?:hey+|hi+|hello+|hallo|howdy|yo|sup|jambo|hujambo|habari|mambo|niaje|vipi|sasa|good\s*(?:morning|afternoon|evening|night|day)|"
+    r"^(?:hey+|hi+|hello+|hallo|howdy|yo|sup|wass?up|whatsup|jambo|hujambo|habari|mambo|niaje|vipi|sasa|good\s*(?:morning|afternoon|evening|night|day)|"
     r"morning|afternoon|evening|greetings)(?:\s+(?:there|pesapilot|bot|boss|friend))?[\s!.,?]*$"
 )
 _IDENTITY_RE = re.compile(
@@ -86,7 +86,9 @@ _AVG_RE = re.compile(r"\b(?:average|avg|mean|typical|usually|per\s+day|daily\s+a
 _TOTAL_RE = re.compile(r"\b(?:total|sum|altogether|overall|in\s+total|how\s+much|how\s+many\s+kes)\b")
 _NET_RE = re.compile(r"\b(?:net|net\s+flow|saved|savings?|left\s+over|surplus|deficit)\b")
 _COMPARE_RE = re.compile(r"\b(?:compare|compared|comparison|versus|vs|than\s+(?:last|previous)|more\s+than|less\s+than|difference)\b")
-_WHO_RE = re.compile(r"\b(?:who|whom|which\s+(?:person|people|recipient|merchant|shop|place|business)|where\s+do\s+i|where\s+did\s+i|recipients?|merchants?|people|persons?)\b")
+_WHO_RE = re.compile(r"\b(?:who|whom|which\s+(?:person|people|recipient|merchant|shop|place|business)|where\s+do\s+i|where\s+did\s+i|recipients?|people|persons?)\b")
+_TO_ME_RE = re.compile(r"\b(?:sent|send|gave|give|paid|pay|transferred|transfer|deposited)\s+(?:me|us)\b|\bfrom\s+whom\b|\bwho\s+(?:sent|paid|gave)\b")
+_DISTINCT_RE = re.compile(r"\b(?:people|persons|recipients|merchants|places|shops|different|unique|distinct)\b")
 _CATEGORY_Q_RE = re.compile(r"\bcategor(?:y|ies)\b|\bwhat\s+(?:do|did)\s+i\s+spend\s+(?:the\s+)?most\b|\bon\s+what\b|\bspend\s+(?:the\s+)?most\s+on\b")
 _WHEN_RE = re.compile(r"\bwhen\b|\bwhat\s+(?:date|day|time)\b")
 _BUSIEST_RE = re.compile(r"\b(?:busiest|which\s+day|what\s+day|day\s+of\s+(?:the\s+)?week|weekday|which\s+weekday)\b")
@@ -209,6 +211,8 @@ def _direction(tokens: Sequence[str], q: str) -> Optional[str]:
     income = bool(token_set & _INCOME_WORDS) or 'money in' in q or 'came in' in q
     if 'money out' in q or 'went out' in q:
         spend = True
+    if _TO_ME_RE.search(q):
+        return 'in'
     if income and not spend:
         return 'in'
     if spend and not income:
@@ -425,6 +429,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     day_filter = next((v for k, v in _DAY_NAMES.items() if re.search(rf'\bon\s+{k}s?\b', q)), None)
 
     airtime_only = bool(re.search(r'\bairtime\b', q)) and not recipients
+    withdraw_only = bool(re.search(r'\bwithdr(?:aw|ew|awn|awals?)\b', q)) and not recipients
 
     def scoped(base: pd.DataFrame) -> pd.DataFrame:
         out = base
@@ -440,15 +445,21 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             out = out[out['dow'] == day_filter]
         if airtime_only:
             out = out[out['type'] == 'airtime']
+        if withdraw_only:
+            out = out[out['type'] == 'withdrawal']
         return out
 
     scope_bits: List[str] = []
     if airtime_only:
         scope_bits.append('on airtime')
+    elif withdraw_only:
+        scope_bits.append('as withdrawals')
     elif category:
         scope_bits.append(f'on {category}')
     if recipients:
         scope_bits.append(f'matching "{recipient_term}"')
+    if day_filter is not None:
+        scope_bits.append(f'on {list(_DAY_NAMES)[day_filter].title()}s')
     scope = ' '.join(scope_bits)
 
     wants_last_early = bool(_LAST_RE.search(q_intent))
@@ -501,7 +512,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     wants_last = bool(_LAST_RE.search(q_intent))
     wants_big = bool(_BIGGEST_RE.search(q_intent)) or bool(re.search(r'\bmost\s+expensive\b', q_intent))
     wants_small = bool(_SMALLEST_RE.search(q_intent)) and not re.search(r'\bleast\s+(?:often|frequently)\b', q_intent)
-    ask_places = bool(_WHO_RE.search(q)) or bool(re.search(r'\bplaces?\b|\bshops?\b|\bwhere\b', q))
+    ask_places = bool(_WHO_RE.search(q)) or bool(re.search(r'\bplaces?\b|\bshops?\b|\bwhere\b', q)) or (category == 'merchants' and bool(re.search(r'\b(?:top|most|biggest|largest)\b', q)))
     ask_cats = bool(_CATEGORY_Q_RE.search(q))
     most_q = bool(_MOST_RE.search(q)) or bool(re.search(r'\bmost\s+(?:money|often)\b', q))
 
@@ -523,7 +534,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         lines.append(f'Total: {_kes(total)}')
         return QAResult('\n'.join(lines), 'categories')
 
-    if ask_places and not recipients and (most_q or n or 'recipients' in q or 'merchants' in q) and not wants_last:
+    if ask_places and not recipients and (most_q or n or direction == 'in' or 'recipients' in q or 'merchants' in q) and not wants_last and not _COUNT_RE.search(q):
         base, kind = _direction_frame(frame, direction, 'out')
         base = scoped(_apply_period(base, period or default_window))
         label = _period_label(period, default_label)
@@ -551,6 +562,10 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         label = _period_label(period, 'last 30 days')
         if base.empty:
             return QAResult(_empty_note(frame, 'transactions', label), 'count')
+        if _DISTINCT_RE.search(q):
+            people = base['recipient_key'].nunique()
+            word = 'received money from' if kind == 'in' else 'paid or sent money to'
+            return QAResult(f'You {word} {people} different {"person or place" if people == 1 else "people and places"} {_when(label)}.', 'count')
         noun = {'out': 'payments', 'in': 'incoming payments', 'any': 'transactions'}[kind]
         extra = f' {scope}' if scope else ''
         total = float(base['amount'].sum())
@@ -624,7 +639,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         sign = 'ahead' if net >= 0 else 'behind'
         return QAResult(f'For {label} you received {_kes(income)} and spent {_kes(spent)}, so you are {_kes(abs(net))} {sign}.', 'net')
 
-    money_words = bool(_TOTAL_RE.search(q)) or bool(_SPEND_WORDS & set(tokens)) or bool(_INCOME_WORDS & set(tokens)) or bool(category) or bool(recipients)
+    money_words = direction is not None or bool(_TOTAL_RE.search(q)) or bool(_SPEND_WORDS & set(tokens)) or bool(_INCOME_WORDS & set(tokens)) or bool(category) or bool(recipients)
     if money_words:
         default_period = Period(today - timedelta(days=29), today, 'last 30 days')
         window = period or (Period(None, None, 'all time') if recipients else default_period)

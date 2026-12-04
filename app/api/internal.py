@@ -46,6 +46,10 @@ PIN_RE = re.compile(r'^\d{4,12}$')
 CODE_RE = re.compile(r'^[A-Za-z0-9_-]{8,128}$')
 MANUAL_RE = re.compile(r'^\s*(\d{4,12})\s*[-\u2013\u2014]\s*([A-Za-z0-9]{10}\b.*)$', re.DOTALL)
 PIN_DASH_RE = re.compile(r'^\s*\d{4,12}\s*[-\u2013\u2014]')
+RAW_SMS_RE = re.compile(r'^\s*[A-Z0-9]{10}\s+Confirmed\b')
+SMS_SPLIT_RE = re.compile(r'(?=(?<![A-Za-z0-9])[A-Z0-9]{10}\s+Confirmed\b)')
+MAX_PASTED_SMS = 20
+PENDING_SMS_CHARS = 640
 TOGGLE_RE = re.compile(r'^(daily|weekly|monthly)\s+(on|off)$')
 WEAK_PINS = frozenset({
     '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321',
@@ -137,9 +141,10 @@ def _welcome_text() -> str:
         f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
         '2. In the app, back up your messages to an XML file on your phone.\n'
         '3. Send "upload" here, enter your PIN and open the private one-time link to upload that file.\n'
-        'Only the XML made by that app is accepted. After the upload, new transactions are added by '
-        'sending your PIN, a dash and the M-Pesa message, for example 1234-UFMD8OKA9Z Confirmed. '
-        'Send "help" for everything else.'
+        'Only the XML made by that app is accepted. You can upload a newer backup any time, for example '
+        'once a week: transactions already stored are skipped. For a single new payment, just paste the '
+        'M-Pesa message here and unlock with your PIN. A short summary also arrives every night at 10 PM; '
+        'send "daily off" to stop it. Send "help" for everything else.'
     )
 
 
@@ -153,8 +158,6 @@ def _need_upload_text() -> str:
 
 
 def _import_gate(db, uid: str, row: Dict) -> Optional[Reply]:
-    if row.get('import_sealed'):
-        return None
     if db.import_in_progress(uid):
         return ['Your upload is still being processed. Give it a minute, then ask again.']
     if db.transaction_count(uid) > 0:
@@ -162,18 +165,10 @@ def _import_gate(db, uid: str, row: Dict) -> Optional[Reply]:
     return [_need_upload_text()]
 
 
-def _sealed_text() -> str:
-    return (
-        'Your SMS backup is already stored, so uploads are closed for good. To add a new transaction, '
-        'send your PIN, a dash and the M-Pesa message, for example 1234-UFMD8OKA9Z Confirmed. '
-        'Then delete that message from this chat.'
-    )
-
-
 def _usage_text() -> str:
     return (
-        'To add a transaction, send your PIN, a dash and the full M-Pesa message, for example: '
-        '1234-UFMD8OKA9Z Confirmed. Ksh100.00 paid to ...'
+        'To add a transaction, paste the full M-Pesa message here and unlock with your PIN when asked. '
+        'To add many at once, upload a newer SMS Backup & Restore file with "upload".'
     )
 
 
@@ -189,8 +184,6 @@ def _link(kind: str, token: str) -> str:
 def _issue_link(db, uid: str, kind: str) -> List[str]:
     token = secrets.token_hex(32)
     outcome = db.issue_link_token(uid, hash_token(token), UPLOAD_TTL if kind == 'upload' else LINK_TTL, kind)
-    if outcome == 'sealed':
-        return [_sealed_text()]
     if outcome == 'busy':
         return ['An import is already in progress. Wait for it to finish, then check "summary".']
     if outcome != 'ok':
@@ -264,6 +257,8 @@ def _run_protected(db, uid: str, command: str) -> Reply:
     stripped = command.strip()
     if stripped.startswith('ask:'):
         return _answer_question(uid, sanitize_for_prompt(stripped[4:], 500))
+    if stripped.startswith('save:'):
+        return _save_pasted(uid, stripped[5:])
     if stripped == 'upload':
         return _issue_link(db, uid, 'upload')
     if stripped == 'dashboard':
@@ -277,6 +272,62 @@ def _run_protected(db, uid: str, command: str) -> Reply:
                     'Anything else cancels.']
         return ['Could not start deletion.']
     return ['Unknown command. Send "help" for the list.']
+
+
+def _split_sms(text: str) -> List[str]:
+    return [part.strip() for part in SMS_SPLIT_RE.split(text) if part.strip()][:MAX_PASTED_SMS]
+
+
+def _save_pasted(uid: str, text: str) -> List[str]:
+    messages = _split_sms(text)
+    if not messages:
+        return ['I could not find an M-Pesa message in that text.']
+    analyzer = analyzer_for(uid, 'pp_worker')
+    if len(messages) == 1:
+        outcome = analyzer.parse_and_insert_sms(messages[0])
+        audit(uid, 'sms_paste', {'count': 1, 'saved': bool(outcome.get('success'))}, role='pp_worker')
+        return [_clip(outcome.get('summary') or outcome.get('error') or 'Could not save that message.')]
+    saved = duplicate = failed = 0
+    for message in messages:
+        outcome = analyzer.parse_and_insert_sms(message)
+        if outcome.get('success'):
+            saved += 1
+        elif outcome.get('error') == 'duplicate':
+            duplicate += 1
+        else:
+            failed += 1
+    audit(uid, 'sms_paste', {'count': len(messages), 'saved': saved}, role='pp_worker')
+    parts = [f'Saved {saved} new transaction' + ('' if saved == 1 else 's') + '.']
+    if duplicate:
+        parts.append(f'{duplicate} already recorded.')
+    if failed:
+        parts.append(f'{failed} could not be read.')
+    return [' '.join(parts)]
+
+
+def _paste_entry(db, uid: str, row: Dict, text: str) -> Reply:
+    blocked = _import_gate(db, uid, row)
+    if blocked is not None:
+        return blocked
+    if row.get('pin_locked'):
+        return ['Too many wrong PIN attempts. Try again later.']
+    messages = _split_sms(text)
+    if not messages:
+        return ['I could not find an M-Pesa message in that text.']
+    if row.get('pin_verified'):
+        return _save_pasted(uid, text)
+    kept: List[str] = []
+    size = 0
+    for message in messages:
+        if size + len(message) + 1 > PENDING_SMS_CHARS:
+            break
+        kept.append(message)
+        size += len(message) + 1
+    if not kept:
+        return ['That message is too long. Paste one M-Pesa message at a time.']
+    db.set_pending_command(uid, 'auth:save:' + '\n'.join(kept), PENDING_MINUTES)
+    note = '' if len(kept) == len(messages) else f' Only the first {len(kept)} will be saved; paste the rest afterwards.'
+    return [f'To save {"this message" if len(kept) == 1 else f"these {len(kept)} messages"}, send your 4-12 digit PIN, or "cancel".{note}']
 
 
 def _manual_entry(db, uid: str, row: Dict, pin: str, sms: str) -> List[str]:
@@ -310,6 +361,8 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         return _manual_entry(db, uid, row, manual.group(1), manual.group(2))
     if PIN_DASH_RE.match(stripped):
         return [_usage_text()]
+    if RAW_SMS_RE.match(sanitize_multiline(raw_text, 2000)):
+        return _paste_entry(db, uid, row, sanitize_multiline(raw_text, 2000))
 
     if row.get('delete_pending'):
         if stripped.upper() == 'DELETE':
@@ -340,6 +393,16 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         db.set_pending_command(uid, None)
         return _run_protected(db, uid, pending[5:])
 
+    if pending == 'resetpin':
+        if not PIN_RE.fullmatch(stripped):
+            return ['Your PIN was reset. Send a new 4-12 digit PIN to continue.']
+        if stripped in WEAK_PINS:
+            return ['That PIN is too easy to guess. Choose another one.']
+        db.set_pin(uid, hash_pin(stripped))
+        db.set_pending_command(uid, None)
+        audit(uid, 'pin_reset_completed', role='pp_worker')
+        return ['Your new PIN is saved. You can use everything again.']
+
     if pending == 'newpin':
         if lowered in ('cancel', 'stop'):
             db.set_pending_command(uid, None)
@@ -360,8 +423,6 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if lowered in ('help', '/help', '?'):
         return [_clip(help_text(dashboard=False))]
     if lowered in ('upload', '/upload', 'link'):
-        if row.get('import_sealed'):
-            return [_sealed_text()]
         return _gate(db, uid, row, 'upload')
     if lowered in ('dashboard', '/dashboard'):
         return _gate(db, uid, row, 'dashboard')

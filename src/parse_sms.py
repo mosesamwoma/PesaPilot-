@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 class MpesaParser:
     MERCHANT_CATEGORIES = {
         'food': ['java', 'kfc', 'naivas', 'quickmart', 'carrefour', 'food', 'restaurant', 'cafe', 'pizza',
-                 'burger', 'chicken', 'bakery', 'grocery', 'groceries', 'butchery', 'eatery'],
+                 'burger', 'chicken', 'bakery', 'grocery', 'groceries', 'butchery', 'eatery', 'hotel', 'kibanda',
+                 'juice', 'coffee', 'snacks', 'kiosk', 'nyama', 'choma', 'chips', 'mama mboga', 'foodcourt'],
         'transport': ['uber', 'bolt', 'little', 'taxi', 'matatu', 'bus', 'fuel', 'petrol', 'shell', 'total',
                       'kenol', 'rubis', 'sgr', 'coach', 'railway', 'railways', 'cab', 'swvl', 'tuktuk'],
         'utilities': ['kplc', 'kenya power', 'water', 'safaricom', 'airtel', 'telkom', 'internet', 'dstv',
@@ -23,7 +24,10 @@ class MpesaParser:
                     'fuliza', 'mshwari', 'm-shwari', 'im bank'],
         'shopping': ['jumia', 'kilimall', 'supermarket', 'mall', 'shop', 'store', 'market', 'wholesale',
                      'retail', 'boutique', 'hardware'],
-        'health': ['pharmacy', 'hospital', 'clinic', 'chemist', 'doctor', 'medical', 'health'],
+        'health': ['pharmacy', 'hospital', 'clinic', 'chemist', 'doctor', 'medical', 'health', 'dental', 'dentist',
+                   'optical', 'laboratory', 'nhif', 'sha'],
+        'grooming': ['salon', 'barber', 'barbershop', 'kinyozi', 'spa', 'beauty', 'nails', 'cosmetics'],
+        'housing': ['rent', 'landlord', 'apartments', 'estate', 'caretaker', 'property'],
         'education': ['school', 'university', 'college', 'fees', 'unilink', 'smep', 'student', 'students',
                       'academy', 'helb'],
         'entertainment': ['cinema', 'netflix', 'spotify', 'showmax', 'game', 'bar', 'club', 'efootball',
@@ -33,7 +37,7 @@ class MpesaParser:
         'business': ['till', 'lipa na mpesa', 'paybill', 'buy goods', 'pochi la biashara', 'pochi'],
     }
 
-    CATEGORIES = tuple(MERCHANT_CATEGORIES) + ('personal', 'other')
+    CATEGORIES = tuple(MERCHANT_CATEGORIES) + ('merchants', 'personal', 'other')
 
     _SUBSTRING_KEYWORDS = frozenset({
         'betika', 'sportpesa', 'odibets', 'mozzart', 'betway', 'playstore',
@@ -361,6 +365,8 @@ class MpesaParser:
             return 'utilities'
         if phone and not account_match and tx_type in ('payment', 'transfer'):
             return 'personal'
+        if tx_type == 'payment':
+            return 'merchants'
         return 'other'
 
     def _body_datetime(self, body: str) -> Optional[datetime]:

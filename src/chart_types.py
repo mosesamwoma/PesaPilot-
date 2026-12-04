@@ -978,7 +978,7 @@ def render_cluster(ctx: Ctx) -> Dict:
     share = pivot.div(pivot.sum(axis=1), axis=0)
     with sns.axes_style('darkgrid' if ctx.theme['name'] == 'dark' else 'whitegrid', rc=seaborn_rc(ctx.theme)):
         g = sns.clustermap(share, cmap=ctx.theme['heat'], linewidths=1, linecolor=ctx.theme['bg'], figsize=(9.5, 7.5),
-                           col_cluster=False, dendrogram_ratio=(0.16, 0.02), cbar_pos=(0.02, 0.86, 0.025, 0.12),
+                           col_cluster=False, dendrogram_ratio=(0.16, 0.02), cbar_pos=(0.03, 0.04, 0.025, 0.14),
                            cbar_kws={'label': 'Share of category'})
     g.figure.set_facecolor(ctx.theme['bg'])
     for line in g.ax_row_dendrogram.collections:
@@ -1226,6 +1226,166 @@ def render_heatmap(ctx: Ctx) -> Dict:
     return _out(f"Hottest cell: {clean_text(pivot.index[i])} on {cols[j]}s ({fmt_value(ctx.metric, pivot.values.max())}).")
 
 
+def _spread(values: np.ndarray, gap: float) -> np.ndarray:
+    order = np.argsort(values)
+    placed = np.array(values, dtype=float)
+    for i in range(1, len(order)):
+        low, high = order[i - 1], order[i]
+        if placed[high] - placed[low] < gap:
+            placed[high] = placed[low] + gap
+    return placed
+
+
+def render_balance(ctx: Ctx) -> Dict:
+    df = ctx.df.dropna(subset=['balance']).sort_values('timestamp')
+    _need(df, 2, "Not enough balance readings in that period. Try a wider period such as 'last 90 days'.")
+    times = df['timestamp'].to_numpy()
+    values = df['balance'].to_numpy(dtype=float)
+    ax = ctx.ax
+    ax.step(times, values, where='post', color=ctx.theme['accent'], linewidth=2.2)
+    ax.fill_between(times, values, step='post', color=ctx.theme['accent'], alpha=0.14)
+    low_pos, high_pos = int(np.argmin(values)), int(np.argmax(values))
+    late = low_pos >= len(values) - 3
+    for pos, label, color, offset, align in (
+        (low_pos, 'Lowest', ctx.theme['bad'], (-12 if late else 0, -34), 'right' if late else 'center'),
+        (high_pos, 'Highest', ctx.theme['good'], (6, 12), 'left'),
+    ):
+        ax.scatter([times[pos]], [values[pos]], color=color, s=46, zorder=5)
+        ax.annotate(f"{label} KES {values[pos]:,.0f}", (times[pos], values[pos]), textcoords='offset points', xytext=offset,
+                    ha=align, fontsize=9, color=ctx.theme['text'])
+    ax.scatter([times[-1]], [values[-1]], color=ctx.theme['accent3'], s=60, zorder=6)
+    ax.annotate(f"Now KES {values[-1]:,.0f}", (times[-1], values[-1]), textcoords='offset points', xytext=(-10, 30),
+                ha='right', fontsize=9, color=ctx.theme['text'])
+    _date_axis(ax)
+    ax.set_ylabel('M-Pesa balance (KES)')
+    ax.set_ylim(bottom=-float(values.max()) * 0.08, top=float(values.max()) * 1.1)
+    thousands(ax)
+    if ctx.standalone:
+        ctx.fig.autofmt_xdate(rotation=45)
+    ctx.style()
+    change = float(values[-1] - values[0])
+    return _out(f"Balance is KES {values[-1]:,.0f} now, {'up' if change >= 0 else 'down'} KES {abs(change):,.0f} over the period. "
+                f"Lowest KES {values[low_pos]:,.0f}, highest KES {values[high_pos]:,.0f}.")
+
+
+def render_weekday(ctx: Ctx) -> Dict:
+    df = ctx.df
+    _need(df, 3, "Not enough transactions to compare weekdays.")
+    days = pd.date_range(df['date'].min(), df['date'].max(), freq='D')
+    occurrences = pd.Series(days.day_name()).value_counts().reindex(DAY_ORDER).fillna(1).clip(lower=1)
+    totals = aggregate(df, 'weekday', ctx.metric).reindex(DAY_ORDER).fillna(0.0)
+    averages = (totals / occurrences.values).astype(float)
+    peak = int(np.argmax(averages.values))
+    colors = [ctx.theme['accent2'] if i == peak else ctx.theme['accent'] for i in range(len(DAY_ORDER))]
+    ax = ctx.ax
+    ax.bar(range(len(DAY_ORDER)), averages.values, color=colors, edgecolor=ctx.theme['bg'], width=0.7)
+    for i, value in enumerate(averages.values):
+        ax.text(i, value, f"{value:,.0f}", ha='center', va='bottom', fontsize=9, color=ctx.theme['text'])
+    ax.set_xticks(range(len(DAY_ORDER)))
+    ax.set_xticklabels([d[:3] for d in DAY_ORDER])
+    mean_val = float(averages.mean())
+    ax.axhline(mean_val, color=ctx.theme['accent3'], linestyle='--', linewidth=1.2, label=f"Typical day {fmt_value(ctx.metric, mean_val)}")
+    ax.set_ylabel(f"Average {ctx.metric_label.lower()} on that weekday")
+    ax.set_ylim(top=float(averages.max()) * 1.18 if averages.max() > 0 else 1)
+    thousands(ax)
+    ax.legend(loc='upper right')
+    ctx.style()
+    cheapest = int(np.argmin(averages.values))
+    return _out(f"{DAY_ORDER[peak]} is your heaviest day at {fmt_value(ctx.metric, averages.iloc[peak])} on average; "
+                f"{DAY_ORDER[cheapest]} is the lightest at {fmt_value(ctx.metric, averages.iloc[cheapest])}.")
+
+
+def render_monthday(ctx: Ctx) -> Dict:
+    df = ctx.df
+    _need(df, 3, "Not enough transactions to compare days of the month.")
+    day = df['date'].dt.day
+    totals = df.groupby(day)['amount'].sum() if ctx.metric != 'count' else df.groupby(day).size().astype(float)
+    totals = totals.reindex(range(1, 32), fill_value=0.0).astype(float)
+    peak = int(np.argmax(totals.values))
+    colors = [ctx.theme['accent2'] if i == peak else ctx.theme['accent'] for i in range(31)]
+    ax = ctx.ax
+    ax.bar(range(1, 32), totals.values, color=colors, edgecolor=ctx.theme['bg'], width=0.78)
+    ax.set_xticks(range(1, 32, 2))
+    ax.set_xlabel('Day of the month')
+    ax.set_ylabel(ctx.metric_label)
+    ax.annotate(f"Day {peak + 1}: {fmt_value(ctx.metric, totals.iloc[peak])}", (peak + 1, totals.iloc[peak]),
+                textcoords='offset points', xytext=(0, 8), ha='center', fontsize=9, color=ctx.theme['text'])
+    ax.set_ylim(top=float(totals.max()) * 1.15 if totals.max() > 0 else 1)
+    thousands(ax)
+    ctx.style()
+    thirds = [float(totals.iloc[0:10].sum()), float(totals.iloc[10:20].sum()), float(totals.iloc[20:].sum())]
+    names = ['the first 10 days', 'days 11 to 20', 'the last days']
+    top = int(np.argmax(thirds))
+    return _out(f"Most of your money moves on day {peak + 1}. By stretch of the month, {names[top]} take the biggest share "
+                f"({thirds[top] / max(sum(thirds), 1) * 100:.0f}%).")
+
+
+def render_slope(ctx: Ctx) -> Dict:
+    df = ctx.df
+    _need(df, 6, "Not enough transactions to compare two periods.")
+    start, end = df['date'].min(), df['date'].max()
+    middle = start + (end - start) / 2
+    first = df[df['date'] <= middle].groupby('merchant_category')['amount'].sum()
+    second = df[df['date'] > middle].groupby('merchant_category')['amount'].sum()
+    table = pd.concat([first.rename('a'), second.rename('b')], axis=1).fillna(0.0)
+    table = table[(table['a'] + table['b']) > 0]
+    table = table.assign(total=table['a'] + table['b']).sort_values('total', ascending=False).head(7)
+    _need(table, 2, "Not enough categories to compare.")
+    ax = ctx.ax
+    span = float(max(table['a'].max(), table['b'].max(), 1.0))
+    left_y = _spread(table['a'].to_numpy(dtype=float), span * 0.055)
+    right_y = _spread(table['b'].to_numpy(dtype=float), span * 0.055)
+    for i, (name, row) in enumerate(table.iterrows()):
+        rising = row['b'] > row['a']
+        color = ctx.theme['bad'] if rising else ctx.theme['good']
+        ax.plot([0, 1], [row['a'], row['b']], color=color, linewidth=2.2, marker='o', markersize=6, alpha=0.9)
+        ax.text(-0.04, left_y[i], f"{clean_text(name, 14)}  {row['a']:,.0f}", ha='right', va='center', fontsize=9, color=ctx.theme['text'])
+        ax.text(1.04, right_y[i], f"{row['b']:,.0f}", ha='left', va='center', fontsize=9, color=ctx.theme['text'])
+    first_label = f"{start.strftime('%d %b')} to {middle.strftime('%d %b')}"
+    second_label = f"{(middle + pd.Timedelta(days=1)).strftime('%d %b')} to {end.strftime('%d %b')}"
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels([first_label, second_label], fontsize=10)
+    ax.set_xlim(-0.55, 1.35)
+    ax.set_yticks([])
+    ax.spines[['left', 'right', 'top']].set_visible(False)
+    ctx.style(despine=False)
+    change = (table['b'] - table['a'])
+    up = change.idxmax()
+    down = change.idxmin()
+    return _out(f"{str(up).title()} rose most (KES {change[up]:+,.0f}); {str(down).title()} moved most the other way "
+                f"(KES {change[down]:+,.0f}) between the two halves of the period.")
+
+
+def render_fees(ctx: Ctx) -> Dict:
+    df = ctx.df[ctx.df['transaction_cost'] > 0]
+    _need(df, 1, "No M-Pesa fees were charged in that period.")
+    monthly = df.groupby('month')['transaction_cost'].sum().sort_index()
+    ax = ctx.ax
+    positions = range(len(monthly))
+    ax.bar(positions, monthly.values, color=ctx.theme['accent3'], edgecolor=ctx.theme['bg'], width=0.7, label='Fees that month')
+    for i, value in enumerate(monthly.values):
+        ax.text(i, value, f"{value:,.0f}", ha='center', va='bottom', fontsize=9, color=ctx.theme['text'])
+    ax.set_xticks(list(positions))
+    ax.set_xticklabels([m.strftime('%b %Y') for m in monthly.index])
+    ax.set_ylabel('Fees (KES)')
+    thousands(ax)
+    twin = ax.twinx()
+    cumulative = monthly.cumsum()
+    twin.plot(list(positions), cumulative.values, color=ctx.theme['accent2'], marker='o', linewidth=2, label='Running total')
+    twin.set_ylabel('Running total (KES)')
+    twin.tick_params(colors=ctx.theme['text'])
+    thousands(twin)
+    handles = ax.get_legend_handles_labels()[0] + twin.get_legend_handles_labels()[0]
+    labels = ax.get_legend_handles_labels()[1] + twin.get_legend_handles_labels()[1]
+    ax.legend(handles, labels, loc='upper left', frameon=False)
+    ctx.style()
+    total = float(df['transaction_cost'].sum())
+    by_cat = df.groupby('merchant_category')['transaction_cost'].sum().sort_values(ascending=False)
+    return _out(f"You paid KES {total:,.0f} in M-Pesa fees over {len(monthly)} month{'s' if len(monthly) != 1 else ''}, "
+                f"about KES {total / max(len(monthly), 1):,.0f} a month. Most of it came from {str(by_cat.index[0])} "
+                f"(KES {by_cat.iloc[0]:,.0f}).")
+
+
 def render_forecast(ctx: Ctx) -> Dict:
     forecast = ctx.extra.get('forecast')
     if not forecast or not forecast.get('sufficient_data'):
@@ -1405,6 +1565,11 @@ RENDERERS: Dict[str, Renderer] = {
     'calendar': Renderer(render_calendar, 'Calendar heatmap'),
     'hour_heatmap': Renderer(render_hour_heatmap, 'Hour-by-weekday heatmap'),
     'heatmap': Renderer(render_heatmap, 'Heatmap'),
+    'balance': Renderer(render_balance, 'Balance trend', all_types=True),
+    'weekday': Renderer(render_weekday, 'Weekday spending profile'),
+    'monthday': Renderer(render_monthday, 'Day-of-month spending profile'),
+    'slope': Renderer(render_slope, 'Category change chart'),
+    'fees': Renderer(render_fees, 'M-Pesa fees chart', all_types=True),
     'forecast': Renderer(render_forecast, 'Forecast chart', all_types=True, needs='forecast'),
     'health': Renderer(render_health, 'Financial health scorecard', all_types=True, needs='health', multi_fig=True),
     'recurring': Renderer(render_recurring, 'Recurring payments chart', all_types=True, needs='recurring'),

@@ -91,6 +91,23 @@ def _fanout_period(kind: str, window) -> int:
     return sent
 
 
+def _empty_day_text(analyzer) -> str:
+    frame = analyzer.get_frame()
+    if frame is None or frame.empty:
+        return ''
+    lines = [f'Daily summary, {now_nairobi().strftime("%a %d %b")}', 'No new transactions were recorded today.']
+    with_balance = frame.dropna(subset=['balance'])
+    if not with_balance.empty:
+        last = with_balance.sort_values('timestamp').iloc[-1]
+        stamp = last['timestamp'].strftime('%d %b, %H:%M')
+        lines.append(f'Latest balance: KES {float(last["balance"]):,.2f} (as of {stamp}).')
+    lines.append(
+        'To bring me up to date, upload a newer SMS backup with "upload" or paste new M-Pesa messages here. '
+        'Send "daily off" to stop these.'
+    )
+    return '\n'.join(lines)
+
+
 def fanout_daily() -> int:
     db = database('pp_worker')
     dedupe = f'daily:{now_nairobi().date().isoformat()}'
@@ -99,10 +116,13 @@ def fanout_daily() -> int:
         try:
             if db.outbox_has(uid, dedupe):
                 continue
-            summary = analyzer_for(uid, 'pp_worker').db.get_today_summary()
-            if not summary or int(summary.get('total_transactions') or 0) == 0:
-                continue
-            body = _clip(daily_summary_text(summary, manual_sms_hint=False))
+            analyzer = analyzer_for(uid, 'pp_worker')
+            summary = analyzer.db.get_today_summary()
+            if summary and int(summary.get('total_transactions') or 0) > 0:
+                body = daily_summary_text(summary, manual_sms_hint=False)
+            else:
+                body = _empty_day_text(analyzer)
+            body = _clip(body)
             if body and db.enqueue_outbox(uid, 'daily_summary', body, dedupe):
                 sent += 1
         except Exception as exc:
