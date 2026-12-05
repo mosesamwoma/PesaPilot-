@@ -1,0 +1,5 @@
+venv/
+authenticator.spec
+dist/
+build/
+secrets.json
