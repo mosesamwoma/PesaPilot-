@@ -48,6 +48,7 @@ dist/
 *.iml
 .vscode/
 local.properties
+<<<<<<< HEAD
 kotlin_app/.gradle/
 kotlin_app/**/build/
 *.apk
@@ -68,3 +69,12 @@ data/processed/
 local.properties
 .gradle/
 >>>>>>> 3a3539e (Add .gradle/ to .gitignore)
+=======
+.gradle/
+gradle/
+gradlew
+gradlew.bat
+/build/
+/captures/
+.externalNativeBuild/
+>>>>>>> 3ec24db (Update .gitignore to include additional Gradle files and directories)
