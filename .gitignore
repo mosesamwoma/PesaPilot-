@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Environment and secrets
 .env
 .env.*
@@ -63,3 +64,7 @@ data/raw/*.csv
 data/processed/
 *.log
 .DS_Store
+=======
+local.properties
+.gradle/
+>>>>>>> 3a3539e (Add .gradle/ to .gitignore)
