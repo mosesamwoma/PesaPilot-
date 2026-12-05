@@ -1,9 +1,10 @@
+# Environment and secrets
 .env
 .env.*
 !.env.example
 .streamlit/secrets.toml
 *.xml
-!android/PesaSync/**/*.xml
+!kotlin_app/**/*.xml
 *.csv
 *.db
 *.sqlite
@@ -27,23 +28,38 @@ baileys*/
 node_modules/
 dist/
 web_dist/
+*.jks
+*.keystore
+keystore.properties
+
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.vscode/
 .venv/
-venv/*
-.coverage
-htmlcov/
-*.egg-info/
-*.log
-*.dump
-*.sql.gz
-.DS_Store
-.vscode/settings.json
-baileys_auth
+.ruff_cache/
+
+# Node.js
+node_modules/
+dist/
+
+# Android build output
+.gradle/
+.idea/
+*.iml
+.vscode/
+local.properties
+kotlin_app/.gradle/
+kotlin_app/**/build/
+*.apk
+*.aab
+
+# WhatsApp and account session data
 auth/
-.kilo/agents/data.md
-WhatsApp Chat with PesaPilot AI.txt
+baileys_auth/
+whatsapp/auth/
+whatsapp/auth_info/
+
+# Local data and generated exports
+data/raw/*.csv
+data/processed/
+*.log
+.DS_Store
