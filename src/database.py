@@ -1452,8 +1452,9 @@ Columns:
     def import_in_progress(self, user_id: str) -> bool:
         row = self._fetch_one(
             "SELECT EXISTS(SELECT 1 FROM app.imports WHERE user_id = %s::uuid "
-            "AND (status = 'running' OR (status = 'open' AND batches_received > 0))) AS busy",
-            (user_id,),
+            "AND (status = 'running' OR (status = 'open' AND batches_received > 0))) "
+            "OR app.device_work_pending(%s::uuid) AS busy",
+            (user_id, user_id),
             user_id=None,
         )
         return bool(row and row.get('busy'))
@@ -1526,6 +1527,86 @@ Columns:
             (batch_id, import_id, user_id, str(error)[:500], int(max_attempts)),
             user_id=user_id,
         )
+
+    def issue_device_code(self, user_id: str, code_hash: bytes, ttl: int) -> str:
+        row = self._fetch_one(
+            "SELECT app.issue_device_code(%s::uuid, %s::bytea, %s) AS outcome",
+            (user_id, code_hash, max(60, min(int(ttl), 1800))),
+            user_id=user_id,
+        )
+        return str(row['outcome']) if row else 'inactive'
+
+    def redeem_device_code(self, code_hash: bytes, key_hash: bytes, label: str) -> Dict[str, Optional[str]]:
+        row = self._fetch_one(
+            "SELECT out_device_id::text AS device_id, out_user_id::text AS user_id, out_outcome AS outcome "
+            "FROM app.redeem_device_code(%s::bytea, %s::bytea, %s)",
+            (code_hash, key_hash, str(label)[:60]),
+            user_id=None,
+        )
+        return row or {'device_id': None, 'user_id': None, 'outcome': 'invalid'}
+
+    def device_info(self, key_hash: bytes, touch: bool = True) -> Optional[Dict]:
+        return self._fetch_one(
+            "SELECT out_device_id::text AS device_id, out_user_id::text AS user_id, out_label AS label, "
+            "out_last_sync_at AS last_sync_at, out_saved_total AS saved_total, out_queued_total AS queued_total "
+            "FROM app.device_info(%s::bytea, %s)",
+            (key_hash, bool(touch)),
+            user_id=None,
+        )
+
+    def revoke_device_key(self, key_hash: bytes) -> bool:
+        row = self._fetch_one("SELECT app.revoke_device_key(%s::bytea) AS revoked", (key_hash,), user_id=None)
+        return bool(row and row.get('revoked'))
+
+    def revoke_device(self, user_id: str, device_id: str) -> bool:
+        row = self._fetch_one(
+            "SELECT app.revoke_device(%s::uuid, %s::uuid) AS revoked", (user_id, device_id), user_id=user_id,
+        )
+        return bool(row and row.get('revoked'))
+
+    def list_devices(self, user_id: str) -> List[Dict]:
+        return self._fetch_all(
+            "SELECT id::text AS id, label, created_at, last_seen_at, last_sync_at, saved_total, queued_total "
+            "FROM devices WHERE user_id = %s::uuid AND revoked_at IS NULL ORDER BY created_at, id",
+            (user_id,),
+            user_id=user_id,
+        )
+
+    def queue_device_batch(self, key_hash: bytes, rows: List[Dict], daily_cap: int, max_transactions: int) -> str:
+        row = self._fetch_one(
+            "SELECT out_outcome AS outcome FROM app.queue_device_batch(%s::bytea, %s::jsonb, %s, %s, %s)",
+            (key_hash, json.dumps(rows, default=str), len(rows), int(daily_cap), int(max_transactions)),
+            user_id=None,
+        )
+        return str(row['outcome']) if row else 'error'
+
+    def claim_device_batches(self, limit: int) -> List[Dict]:
+        return self._fetch_all(
+            "SELECT out_id::text AS id, out_device_id::text AS device_id, out_user_id::text AS user_id, "
+            "out_payload AS payload, out_attempts AS attempts FROM app.claim_device_batches(%s)",
+            (max(1, min(int(limit), 20)),),
+            user_id=None,
+        )
+
+    def complete_device_batch(self, batch_id: str, user_id: str, inserted: int) -> None:
+        self._fetch_one(
+            "SELECT app.complete_device_batch(%s::uuid, %s::uuid, %s) AS ok",
+            (batch_id, user_id, int(inserted)),
+            user_id=user_id,
+        )
+
+    def fail_device_batch(self, batch_id: str, user_id: str, error: str, max_attempts: int = 3) -> None:
+        self._fetch_one(
+            "SELECT app.fail_device_batch(%s::uuid, %s::uuid, %s, %s) AS ok",
+            (batch_id, user_id, str(error)[:500], int(max_attempts)),
+            user_id=user_id,
+        )
+
+    def device_work_pending(self, user_id: str) -> bool:
+        row = self._fetch_one(
+            "SELECT app.device_work_pending(%s::uuid) AS pending", (user_id,), user_id=None,
+        )
+        return bool(row and row.get('pending'))
 
     def enqueue_outbox(self, user_id: str, kind: str, body: str, dedupe_key: str) -> bool:
         row = self._fetch_one(

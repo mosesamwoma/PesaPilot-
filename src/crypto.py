@@ -4,6 +4,8 @@ import base64
 import hashlib
 import hmac
 import os
+import re
+import secrets
 from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -73,6 +75,28 @@ def identity_hash(kind: str, value: str) -> bytes:
 
 def hash_token(token: str) -> bytes:
     return hashlib.sha256(token.encode('utf-8')).digest()
+
+
+DEVICE_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+DEVICE_CODE_LENGTH = 10
+_DEVICE_CODE_RE = re.compile(r'^[A-HJ-KM-NP-Z2-9]{10}$')
+
+
+def generate_device_code() -> str:
+    return ''.join(secrets.choice(DEVICE_CODE_ALPHABET) for _ in range(DEVICE_CODE_LENGTH))
+
+
+def format_device_code(code: str) -> str:
+    return f'{code[:4]}-{code[4:8]}-{code[8:]}'
+
+
+def normalize_device_code(text: object) -> Optional[str]:
+    cleaned = re.sub(r'[^A-Za-z0-9]', '', str(text or '')).upper()
+    return cleaned if _DEVICE_CODE_RE.fullmatch(cleaned) else None
+
+
+def hash_device_code(code: str) -> bytes:
+    return hmac.new(hmac_key(), b'pesapilot-device-code-v1:' + code.encode('utf-8'), hashlib.sha256).digest()
 
 
 def _pin_material(pin: str) -> bytes:

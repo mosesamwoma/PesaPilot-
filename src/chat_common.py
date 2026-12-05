@@ -190,6 +190,7 @@ def help_text(dashboard: bool = False) -> str:
             "  • \"Upload\" → one-time private link for your SMS Backup & Restore XML (use it as often as you like)\n"
             "  • \"Dashboard\" → private web dashboard link\n"
             "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
+            "  • \"Link\" → code to connect the PesaSync app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
         ),
         anomaly_page="",

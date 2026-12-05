@@ -73,6 +73,29 @@ def process_import_batches() -> int:
     return done
 
 
+def process_device_batches() -> int:
+    db = database('pp_worker')
+    done = 0
+    for batch in db.claim_device_batches(BATCH_LIMIT):
+        batch_id = batch['id']
+        uid = batch['user_id']
+        attempts = int(batch.get('attempts') or 0)
+        try:
+            payload = _decode_payload(batch.get('payload'))
+            inserted = db.for_user(uid).insert_transactions(
+                pd.DataFrame(payload), batch_size=200, overwrite=False, count_inserts_only=True,
+            )
+            db.complete_device_batch(batch_id, uid, inserted)
+            done += 1
+        except Exception as exc:
+            logger.warning('Device batch %s failed (attempt %s): %s', batch_id, attempts, exc)
+            try:
+                db.fail_device_batch(batch_id, uid, str(exc)[:500], 3)
+            except Exception as inner:
+                logger.warning('Could not record failure for device batch %s: %s', batch_id, inner)
+    return done
+
+
 def _fanout_period(kind: str, window) -> int:
     db = database('pp_worker')
     start, _end = window
@@ -167,6 +190,9 @@ def run_once() -> None:
     processed = process_import_batches()
     if processed:
         logger.info('Processed %s import batch(es)', processed)
+    synced = process_device_batches()
+    if synced:
+        logger.info('Processed %s device batch(es)', synced)
 
 
 def main() -> None:

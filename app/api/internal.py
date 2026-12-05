@@ -7,6 +7,7 @@ import secrets
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -33,8 +34,19 @@ from src.chat_common import (
     parse_set_budget,
     period_summary_text,
 )
-from src.crypto import encrypt_jid, hash_pin, hash_token, identity_hash, validate_keys, verify_pin
+from src.crypto import (
+    encrypt_jid,
+    format_device_code,
+    generate_device_code,
+    hash_device_code,
+    hash_pin,
+    hash_token,
+    identity_hash,
+    validate_keys,
+    verify_pin,
+)
 from src.security import SlidingWindowLimiter, sanitize_for_prompt, sanitize_multiline
+from src.timeutil import NAIROBI
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +63,8 @@ SMS_SPLIT_RE = re.compile(r'(?=(?<![A-Za-z0-9])[A-Z0-9]{10}\s+Confirmed\b)')
 MAX_PASTED_SMS = 20
 PENDING_SMS_CHARS = 640
 TOGGLE_RE = re.compile(r'^(daily|weekly|monthly)\s+(on|off)$')
+UNLINK_RE = re.compile(r'^unlink(?:\s+(all|\d{1,2}))?$')
+DEVICE_CODE_TTL = 600
 WEAK_PINS = frozenset({
     '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321',
     '0123', '3210', '1212', '2580', '1122', '12345', '54321', '123456', '654321', '000000', '111111',
@@ -153,7 +167,8 @@ def _need_upload_text() -> str:
         'I can answer once your M-Pesa history is loaded.\n'
         f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
         '2. Back up your messages to an XML file.\n'
-        '3. Send "upload" here, enter your PIN and use the private one-time link to upload it.'
+        '3. Send "upload" here, enter your PIN and use the private one-time link to upload it.\n'
+        'If you use the PesaSync app instead, send "link" and type the code it gives you into the app.'
     )
 
 
@@ -253,6 +268,71 @@ def _answer_question(uid: str, question: str) -> Reply:
     return [text]
 
 
+def _format_stamp(value) -> str:
+    if not value:
+        return 'never'
+    try:
+        moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(NAIROBI).strftime('%d %b, %H:%M')
+    except (TypeError, ValueError):
+        return 'unknown'
+
+
+def _devices_text(db, uid: str) -> Reply:
+    devices = db.list_devices(uid)
+    if not devices:
+        return ['No phone is linked yet. Send "link" to connect the PesaSync app.']
+    lines = ['Linked phones:']
+    for index, device in enumerate(devices, start=1):
+        lines.append(
+            f'{index}. {sanitize_for_prompt(device["label"], 60)}: last sync {_format_stamp(device["last_sync_at"])}, '
+            f'{int(device["saved_total"] or 0):,} new transactions received'
+        )
+    lines.append('Send "unlink 1" to remove one, or "unlink all".')
+    return ['\n'.join(lines)]
+
+
+def _issue_device_code(db, uid: str) -> Reply:
+    code = generate_device_code()
+    outcome = db.issue_device_code(uid, hash_device_code(code), DEVICE_CODE_TTL)
+    if outcome == 'limit':
+        return ['You already have the maximum of 5 linked phones. Send "unlink" to remove one first.']
+    if outcome != 'ok':
+        return ['I could not create a code right now. Try again in a minute.']
+    audit(uid, 'device_code_issued', role='pp_worker')
+    return [
+        f'Your PesaSync code: {format_device_code(code)}\n'
+        f'Open the PesaSync app and type it in. It works once and expires in {DEVICE_CODE_TTL // 60} minutes.'
+    ]
+
+
+def _unlink(db, uid: str, argument: str) -> Reply:
+    devices = db.list_devices(uid)
+    if not devices:
+        return ['No phone is linked.']
+    if argument == 'all':
+        chosen = devices
+    elif argument.isdigit():
+        position = int(argument)
+        if not 1 <= position <= len(devices):
+            return [f'Choose a number between 1 and {len(devices)}. Send "devices" to see them.']
+        chosen = [devices[position - 1]]
+    elif len(devices) == 1:
+        chosen = devices
+    else:
+        return _devices_text(db, uid)
+    removed = 0
+    for device in chosen:
+        if db.revoke_device(uid, device['id']):
+            removed += 1
+            audit(uid, 'device_unlinked', {'device': device['id'], 'by': 'whatsapp'}, role='pp_worker')
+    if removed == 0:
+        return ['Nothing was unlinked.']
+    return [f'Unlinked {removed} phone' + ('' if removed == 1 else 's') + '. It can no longer send transactions.']
+
+
 def _run_protected(db, uid: str, command: str) -> Reply:
     stripped = command.strip()
     if stripped.startswith('ask:'):
@@ -261,6 +341,10 @@ def _run_protected(db, uid: str, command: str) -> Reply:
         return _save_pasted(uid, stripped[5:])
     if stripped == 'upload':
         return _issue_link(db, uid, 'upload')
+    if stripped == 'link':
+        return _issue_device_code(db, uid)
+    if stripped.startswith('unlink:'):
+        return _unlink(db, uid, stripped[7:])
     if stripped == 'dashboard':
         return _issue_link(db, uid, 'dashboard')
     if stripped == 'pinchange':
@@ -422,8 +506,15 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         return ['Nothing to cancel.']
     if lowered in ('help', '/help', '?'):
         return [_clip(help_text(dashboard=False))]
-    if lowered in ('upload', '/upload', 'link'):
+    if lowered in ('upload', '/upload'):
         return _gate(db, uid, row, 'upload')
+    if lowered in ('link', '/link', 'pair'):
+        return _gate(db, uid, row, 'link')
+    if lowered in ('devices', 'phones', 'sync', '/devices'):
+        return _devices_text(db, uid)
+    unlink = UNLINK_RE.match(lowered)
+    if unlink:
+        return _gate(db, uid, row, 'unlink:' + (unlink.group(1) or ''))
     if lowered in ('dashboard', '/dashboard'):
         return _gate(db, uid, row, 'dashboard')
     if lowered in ('pin', 'changepin', 'change pin'):

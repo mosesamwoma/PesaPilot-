@@ -56,10 +56,12 @@ Until this file is loaded, the bot answers only greetings, `help`, `upload`, `da
 
 ## The data rule
 
-Your history gets into the server in two ways, both behind your PIN.
+Your history gets into the server in three ways, all behind your PIN.
 
 1. **Upload.** The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes. They upload the XML made by the [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore) app. It is the only source accepted: the server checks the file header and rejects XML from any other app or tool. A rejected file does not use up the link.
 2. **Paste.** For one or a few new payments, the user pastes the full M-Pesa message in the chat. The bot asks for the PIN once (the unlock lasts for the session), then saves it. The PIN is never typed together with the message.
+
+3. **PesaSync app.** An Android app reads new M-Pesa messages as they arrive and sends them automatically. The user links it once with a code from WhatsApp. See [PesaSync](#pesasync-automatic-sync-from-the-phone).
 
 Uploads can be repeated whenever the user likes, for example once a week. Every transaction has its M-Pesa code, and a code that is already stored is skipped, so a newer backup only adds what is new. The exact same file cannot be imported twice.
 
@@ -67,6 +69,55 @@ Uploads can be repeated whenever the user likes, for example once a week. Every 
 - Only the PIN prompt unlocks the session, for 15 minutes. The old `PIN-message` form does not unlock other commands, and its reply reminds the user to delete the message because it contains the PIN.
 - A failed or empty upload changes nothing, and a file that is rejected for its format keeps the link usable until it expires.
 - Duplicates are ignored by M-Pesa transaction ID, so nothing is counted twice.
+
+---
+
+## PesaSync: automatic sync from the phone
+
+PesaSync is a small Android app (its source is a separate project, `PesaSync`) that replaces the manual steps. It watches for messages from `MPESA`, keeps an encrypted local copy, and sends each new transaction to this server. The user registers once and then only chats on WhatsApp.
+
+**Link a phone (once)**
+
+1. On WhatsApp send `link` and enter the PIN. The bot replies with a code such as `K7QD-4MXP-9T`. It works once and expires after 10 minutes.
+2. Install PesaSync, allow SMS access, type the code.
+3. The app imports the M-Pesa messages already in the inbox and then syncs new ones as they arrive. Messages already stored on the server are skipped, so linking a second phone or relinking never duplicates anything.
+
+**WhatsApp commands**
+
+| Send | Result |
+| --- | --- |
+| `link` | A one-time code for the app (asks for PIN). Each account may have up to 5 linked phones. |
+| `devices` | Linked phones with the time of the last sync and how many new transactions each delivered. |
+| `unlink`, `unlink 2`, `unlink all` | Revokes a phone (asks for PIN). The key stops working immediately and anything it still had queued is discarded. |
+
+**How the phone talks to the server**
+
+| Endpoint | Purpose | Authentication |
+| --- | --- | --- |
+| `POST /v1/device/link` | Exchange the code and a device name for a device key (shown once) | The one-time code |
+| `POST /v1/device/messages` | Send up to 100 messages. Replies with how many were accepted and which positions were not M-Pesa transactions | Device key |
+| `GET /v1/device/status` | Last sync time and counters | Device key |
+| `DELETE /v1/device` | Unlink from the phone | Device key |
+
+Messages are parsed on the server with the same parser as uploads. The API only queues them; the worker saves them through the same path as an upload, so the API role still cannot write transactions. A message counts only when its sender is `MPESA`.
+
+**Limits**
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `PP_DEVICE_DAILY_MESSAGES` | `20000` | Messages one phone may send per 24 hours. The first sync of a big inbox needs a few thousand. |
+| Batch size | 100 messages, 1000 characters each | Enforced by the API. |
+| Phones per account | 5 | Checked when a code is issued and when it is redeemed. |
+| Link attempts | 8 per 5 minutes per address | Wrong codes are also limited at nginx. |
+| Queue depth | 60 open batches per phone | The app retries later. |
+
+**Security of the link**
+
+- The device key is 256 bits of randomness. Only its SHA-256 is stored, so a leaked database cannot be used to impersonate a phone.
+- The key can only add M-Pesa messages and read its own sync status. It cannot read transactions, change settings, open the dashboard or reach any other endpoint.
+- Link codes are stored as HMACs, are single-use and expire after 10 minutes. Issuing a new code invalidates the previous one.
+- The database roles used by the API and worker have no direct access to the device tables; everything goes through functions that check the key or the signed user context.
+- A text from `MPESA` can be forged by anyone who can send SMS, so the server cannot prove a message is genuine. The effect is limited to that user's own numbers.
 
 ---
 
@@ -435,6 +486,7 @@ Everything is typed in WhatsApp. Anything that isn't a command is treated as a q
 | --- | --- |
 | an invite code | Starts registration. No account exists until a valid code is used. |
 | `upload` | One-time upload link (asks for PIN). Use it as often as you like; stored transactions are skipped. |
+| `link`, `devices`, `unlink` | Connect, list or remove PesaSync phones. See the PesaSync section. |
 | *(paste an M-Pesa message)* | Saves it after the PIN unlock. Several messages pasted together are saved together. `1234-<message>` still works. |
 | `today` | Today's money in and out. |
 | `week`, `month` | Last full week or month compared with the one before. |
@@ -515,6 +567,7 @@ All values live in `.env` (see `.env.example`).
 | `PP_JOIN_CODE`, `PP_JOIN_CODE_MAX_USES`, `PP_JOIN_CODE_TTL_DAYS` | generated, `1`, `30` | Bootstrap invite code (at least 8 characters). |
 | `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
 | `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
+| `PP_DEVICE_DAILY_MESSAGES` | `20000` | Messages one PesaSync phone may send per 24 hours. |
 | `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise `client_max_body_size` in nginx if you change it. |
 | `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. `0` = no application cap. |
 | `PP_AI_PER_MIN` | `20` | AI questions per user per minute. `0` = unlimited. |
@@ -564,6 +617,9 @@ Any single layer can fail, so each one limits what the next has to trust.
 - A row is visible only when the session carries a user id signed with `PP_CONTEXT_KEY`. A forged or unsigned id sees nothing.
 - Sensitive operations (registration, PIN attempts, imports, tokens, sessions, deletion) are `SECURITY DEFINER` functions with a pinned `search_path`. The public API can't read PIN hashes or WhatsApp addresses, write transactions, or touch import state directly.
 - Free-form questions become SQL via the model, then pass a pattern-based allow list, run read-only with a timeout as a role that can read only two tables, under RLS. Writes, functions, system catalogs and multiple statements are rejected.
+
+**Phones**
+- PesaSync device keys are random, stored only as hashes, scoped to adding M-Pesa messages and revocable from WhatsApp. Link codes are HMAC-hashed, single-use and short-lived. Device tables are reachable only through database functions.
 
 **Network and web**
 - Only nginx publishes public ports; `api` listens on `127.0.0.1`. `core` and `worker` are off the edge network and publish nothing; `/internal/*` is blocked at the edge.

@@ -129,6 +129,27 @@ def parse_web_batch(messages: List[Dict[str, Any]],
     return normalized, rejected
 
 
+def _is_mpesa_sender(value: Any) -> bool:
+    return isinstance(value, str) and re.sub(r'[^A-Z]', '', value.upper()) == 'MPESA'
+
+
+def parse_device_batch(messages: List[Dict[str, Any]],
+                       parser: Optional[MpesaParser] = None) -> Tuple[List[Dict[str, Any]], List[int]]:
+    parser = parser or MpesaParser()
+    rows: List[Dict[str, Any]] = []
+    unreadable: List[int] = []
+    for index, item in enumerate(messages):
+        if not isinstance(item, dict) or not _is_mpesa_sender(item.get('sender')):
+            unreadable.append(index)
+            continue
+        parsed, rejected = parse_web_batch([{'b': item.get('body'), 't': item.get('received_at_ms')}], parser)
+        if rejected or not parsed:
+            unreadable.append(index)
+            continue
+        rows.append(parsed[0])
+    return rows, unreadable
+
+
 def _consume(context, parser: MpesaParser, records: Dict[str, Dict[str, Any]], counters: List[int]) -> None:
     for _, elem in context:
         try:

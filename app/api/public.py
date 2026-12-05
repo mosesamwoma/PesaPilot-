@@ -28,8 +28,8 @@ from app.api.deps import (
     too_many,
 )
 from app.config import database, env_int, public_base_url
-from app.ingest import parse_web_batch, parse_xml_batches
-from src.crypto import hash_token
+from app.ingest import parse_device_batch, parse_web_batch, parse_xml_batches
+from src.crypto import hash_device_code, hash_token, normalize_device_code
 from src.security import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,8 @@ WEB_DIST = ROOT / 'web_dist'
 if not (WEB_DIST / 'index.html').is_file() and (ROOT / 'web' / 'dist').is_dir():
     WEB_DIST = ROOT / 'web' / 'dist'
 MAX_BATCH_MESSAGES = 500
+DEVICE_BATCH_MESSAGES = 100
+DEVICE_DAILY_MESSAGES = env_int('PP_DEVICE_DAILY_MESSAGES', 20_000, 100, 200_000)
 MAX_BATCH_BYTES = 200_000
 MAX_IMPORT_MESSAGES = env_int('PP_MAX_TRANSACTIONS_PER_USER', 100_000, 1, 1_000_000)
 MAX_UPLOAD_BYTES = env_int('PP_UPLOAD_MAX_BYTES', 25 * 1024 * 1024, 1024, 100 * 1024 * 1024)
@@ -46,7 +48,11 @@ SESSION_TTL = env_int('PP_SESSION_TTL_SECONDS', 7200, 60, 7200)
 LINK_TTL = env_int('PP_LINK_TTL_SECONDS', 3600, 60, 3600)
 
 _TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{20,200}$')
+_device_key_re = re.compile(r'^[A-Za-z0-9_-]{43}$')
 _exchange_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
+_device_link_limiter = SlidingWindowLimiter(8, 300, max_keys=4096)
+_device_fail_limiter = SlidingWindowLimiter(20, 300, max_keys=4096)
+_device_sync_limiter = SlidingWindowLimiter(60, 60, max_keys=4096)
 _upload_limiter = SlidingWindowLimiter(6, 300, max_keys=4096)
 
 
@@ -56,6 +62,21 @@ class ExchangeRequest(BaseModel):
 
 class ConfirmDelete(BaseModel):
     confirm: str = Field(max_length=10)
+
+
+class DeviceLinkRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=40)
+    device_name: str = Field(default='Phone', max_length=80)
+
+
+class DeviceMessage(BaseModel):
+    sender: str = Field(max_length=32)
+    body: str = Field(min_length=10, max_length=1000)
+    received_at_ms: int = Field(ge=0, le=4_102_444_800_000)
+
+
+class DeviceBatchRequest(BaseModel):
+    messages: List[DeviceMessage] = Field(min_length=1, max_length=DEVICE_BATCH_MESSAGES)
 
 
 class BatchRequest(BaseModel):
@@ -137,6 +158,97 @@ def dashboard_shell() -> Response:
 @app.get('/healthz')
 def healthz() -> Dict[str, str]:
     return {'status': 'ok'}
+
+
+def _device_key_hash(request: Request) -> bytes:
+    ip = client_ip(request)
+    header = request.headers.get('authorization') or ''
+    scheme, _, token = header.partition(' ')
+    token = token.strip()
+    if scheme.lower() != 'bearer' or not _device_key_re.fullmatch(token):
+        if not _device_fail_limiter.hit(ip):
+            raise too_many(_device_fail_limiter, ip)
+        raise HTTPException(status_code=401, detail='Invalid device key')
+    return hash_token(token)
+
+
+@app.post('/v1/device/link')
+def device_link(payload: DeviceLinkRequest, request: Request) -> Dict[str, str]:
+    ip = client_ip(request)
+    if not _device_link_limiter.hit(ip):
+        raise too_many(_device_link_limiter, ip)
+    code = normalize_device_code(payload.code)
+    if code is None:
+        raise HTTPException(status_code=401, detail='Invalid or expired code')
+    name = re.sub(r'[\x00-\x1f\x7f]+', ' ', payload.device_name).strip()[:60] or 'Phone'
+    device_key = secrets.token_urlsafe(32)
+    result = _db().redeem_device_code(hash_device_code(code), hash_token(device_key), name)
+    outcome = result.get('outcome')
+    if outcome == 'limit':
+        raise HTTPException(status_code=409, detail='This account already has the maximum number of phones. Send "unlink" on WhatsApp first.')
+    if outcome != 'ok' or not result.get('device_id'):
+        raise HTTPException(status_code=401, detail='Invalid or expired code')
+    audit(result.get('user_id'), 'device_linked', {'device': result['device_id']}, role='pp_api')
+    return {'device_key': device_key, 'device_id': str(result['device_id'])}
+
+
+@app.post('/v1/device/messages')
+def device_messages(payload: DeviceBatchRequest, request: Request) -> Dict[str, Any]:
+    key_hash = _device_key_hash(request)
+    limiter_key = key_hash.hex()
+    if not _device_sync_limiter.hit(limiter_key):
+        raise too_many(_device_sync_limiter, limiter_key)
+    db = _db()
+    info = db.device_info(key_hash, True)
+    if not info:
+        ip = client_ip(request)
+        if not _device_fail_limiter.hit(ip):
+            raise too_many(_device_fail_limiter, ip)
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    items = [{'sender': m.sender, 'body': m.body, 'received_at_ms': m.received_at_ms} for m in payload.messages]
+    rows, unreadable = parse_device_batch(items)
+    if rows:
+        outcome = db.queue_device_batch(key_hash, rows, DEVICE_DAILY_MESSAGES, MAX_IMPORT_MESSAGES)
+        if outcome == 'unauthorized':
+            raise HTTPException(status_code=401, detail='Device is not linked')
+        if outcome == 'limit':
+            raise HTTPException(status_code=429, detail='Daily limit reached', headers={'Retry-After': '3600'})
+        if outcome == 'busy':
+            raise HTTPException(status_code=429, detail='Server is catching up', headers={'Retry-After': '30'})
+        if outcome == 'full':
+            raise HTTPException(status_code=409, detail='storage_full')
+        if outcome != 'ok':
+            raise HTTPException(status_code=503, detail='Could not queue messages')
+    return {'accepted': len(rows), 'unreadable': unreadable}
+
+
+@app.get('/v1/device/status')
+def device_status(request: Request) -> Dict[str, Any]:
+    key_hash = _device_key_hash(request)
+    info = _db().device_info(key_hash, True)
+    if not info:
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    last_sync = info.get('last_sync_at')
+    return {
+        'linked': True,
+        'device_name': info.get('label'),
+        'last_sync_at': str(last_sync) if last_sync else None,
+        'saved_total': int(info.get('saved_total') or 0),
+        'queued_total': int(info.get('queued_total') or 0),
+    }
+
+
+@app.delete('/v1/device')
+def device_unlink(request: Request) -> Dict[str, bool]:
+    key_hash = _device_key_hash(request)
+    db = _db()
+    info = db.device_info(key_hash, False)
+    if not info:
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    revoked = db.revoke_device_key(key_hash)
+    if revoked:
+        audit(info.get('user_id'), 'device_unlinked', {'device': info.get('device_id'), 'by': 'phone'}, role='pp_api')
+    return {'unlinked': bool(revoked)}
 
 
 @app.post('/v1/session/exchange')

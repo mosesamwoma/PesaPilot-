@@ -906,6 +906,9 @@ BEGIN
     DELETE FROM outbox WHERE status = 'sent' AND sent_at < now() - interval '7 days';
     DELETE FROM outbox WHERE status = 'failed' AND created_at < now() - interval '30 days';
     DELETE FROM join_codes WHERE expires_at < now() - interval '1 day';
+    DELETE FROM device_codes WHERE expires_at < now() - interval '1 day';
+    DELETE FROM device_batches WHERE status IN ('done', 'failed') AND created_at < now() - interval '7 days';
+    DELETE FROM devices WHERE revoked_at IS NOT NULL AND revoked_at < now() - interval '90 days';
     UPDATE users SET pending_action = NULL, pending_action_expires = NULL
      WHERE pending_action IS NOT NULL AND pending_action_expires < now();
     UPDATE users SET pending_command = NULL, pending_command_expires = NULL
@@ -922,6 +925,272 @@ BEGIN
     DELETE FROM users WHERE status = 'pending_consent' AND created_at < now() - interval '7 days';
     DELETE FROM users WHERE last_seen_at < now() - interval '365 days';
 END;
+$$;
+
+CREATE TABLE IF NOT EXISTS devices (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    label text NOT NULL CHECK (char_length(label) BETWEEN 1 AND 60),
+    key_hash bytea NOT NULL UNIQUE CHECK (octet_length(key_hash) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz,
+    last_sync_at timestamptz,
+    saved_total bigint NOT NULL DEFAULT 0 CHECK (saved_total >= 0),
+    queued_total bigint NOT NULL DEFAULT 0 CHECK (queued_total >= 0),
+    revoked_at timestamptz,
+    UNIQUE (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
+
+CREATE TABLE IF NOT EXISTS device_codes (
+    code_hash bytea PRIMARY KEY CHECK (octet_length(code_hash) = 32),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL,
+    used_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_device_codes_user ON device_codes(user_id);
+
+CREATE TABLE IF NOT EXISTS device_batches (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    device_id uuid NOT NULL,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_count integer NOT NULL CHECK (message_count BETWEEN 1 AND 500),
+    payload jsonb,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    lease_until timestamptz,
+    error text CHECK (char_length(error) <= 500),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (device_id, user_id) REFERENCES devices (id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_device_batches_open ON device_batches(created_at) WHERE status IN ('pending', 'processing');
+CREATE INDEX IF NOT EXISTS idx_device_batches_device ON device_batches(device_id, created_at DESC);
+
+ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE device_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE device_batches ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS devices_worker ON devices;
+CREATE POLICY devices_worker ON devices FOR SELECT TO pp_worker USING (user_id = current_user_id());
+
+CREATE OR REPLACE FUNCTION issue_device_code(p_user uuid, p_hash bytea, p_ttl_seconds integer)
+    RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_ttl_seconds < 60 OR p_ttl_seconds > 1800 THEN
+        RAISE EXCEPTION 'invalid ttl';
+    END IF;
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'inactive';
+    END IF;
+    IF (SELECT count(*) FROM devices WHERE user_id = p_user AND revoked_at IS NULL) >= 5 THEN
+        RETURN 'limit';
+    END IF;
+    DELETE FROM device_codes WHERE user_id = p_user AND (used_at IS NOT NULL OR expires_at < now());
+    UPDATE device_codes SET used_at = now() WHERE user_id = p_user AND used_at IS NULL;
+    INSERT INTO device_codes (code_hash, user_id, expires_at)
+        VALUES (p_hash, p_user, now() + make_interval(secs => p_ttl_seconds));
+    RETURN 'ok';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION redeem_device_code(p_code_hash bytea, p_key_hash bytea, p_label text)
+    RETURNS TABLE (out_device_id uuid, out_user_id uuid, out_outcome text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_user uuid;
+    v_id uuid;
+    v_label text;
+BEGIN
+    SELECT c.user_id INTO v_user FROM device_codes c
+     WHERE c.code_hash = p_code_hash AND c.used_at IS NULL AND c.expires_at > now()
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'invalid'::text;
+        RETURN;
+    END IF;
+    UPDATE device_codes SET used_at = now() WHERE code_hash = p_code_hash;
+    PERFORM 1 FROM users WHERE id = v_user AND status = 'active' FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'invalid'::text;
+        RETURN;
+    END IF;
+    IF (SELECT count(*) FROM devices WHERE user_id = v_user AND revoked_at IS NULL) >= 5 THEN
+        RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'limit'::text;
+        RETURN;
+    END IF;
+    v_label := left(btrim(coalesce(p_label, '')), 60);
+    IF v_label = '' THEN
+        v_label := 'Phone';
+    END IF;
+    INSERT INTO devices (user_id, label, key_hash) VALUES (v_user, v_label, p_key_hash) RETURNING id INTO v_id;
+    RETURN QUERY SELECT v_id, v_user, 'ok'::text;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION device_info(p_key_hash bytea, p_touch boolean)
+    RETURNS TABLE (out_device_id uuid, out_user_id uuid, out_label text, out_last_sync_at timestamptz,
+                   out_saved_total bigint, out_queued_total bigint)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_touch THEN
+        UPDATE devices d SET last_seen_at = now()
+         WHERE d.key_hash = p_key_hash AND d.revoked_at IS NULL
+           AND (d.last_seen_at IS NULL OR d.last_seen_at < now() - interval '1 minute')
+           AND EXISTS (SELECT 1 FROM users u WHERE u.id = d.user_id AND u.status = 'active');
+    END IF;
+    RETURN QUERY
+    SELECT d.id, d.user_id, d.label, d.last_sync_at, d.saved_total, d.queued_total
+      FROM devices d JOIN users u ON u.id = d.user_id
+     WHERE d.key_hash = p_key_hash AND d.revoked_at IS NULL AND u.status = 'active';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION revoke_device_key(p_key_hash bytea) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_device uuid;
+BEGIN
+    UPDATE devices SET revoked_at = now() WHERE key_hash = p_key_hash AND revoked_at IS NULL RETURNING id INTO v_device;
+    IF v_device IS NULL THEN
+        RETURN false;
+    END IF;
+    UPDATE device_batches SET status = 'failed', payload = NULL, lease_until = NULL, error = 'device unlinked'
+     WHERE device_id = v_device AND status IN ('pending', 'processing');
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION revoke_device(p_user uuid, p_device uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_device uuid;
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE devices SET revoked_at = now() WHERE id = p_device AND user_id = p_user AND revoked_at IS NULL RETURNING id INTO v_device;
+    IF v_device IS NULL THEN
+        RETURN false;
+    END IF;
+    UPDATE device_batches SET status = 'failed', payload = NULL, lease_until = NULL, error = 'device unlinked'
+     WHERE device_id = v_device AND status IN ('pending', 'processing');
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION queue_device_batch(p_key_hash bytea, p_payload jsonb, p_count integer,
+                                              p_daily_cap integer, p_max_transactions integer)
+    RETURNS TABLE (out_outcome text, out_user_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_device uuid;
+    v_user uuid;
+    v_recent bigint;
+BEGIN
+    IF p_count < 1 OR p_count > 500 THEN
+        RAISE EXCEPTION 'invalid batch';
+    END IF;
+    SELECT d.id, d.user_id INTO v_device, v_user
+      FROM devices d JOIN users u ON u.id = d.user_id
+     WHERE d.key_hash = p_key_hash AND d.revoked_at IS NULL AND u.status = 'active'
+     FOR UPDATE OF d;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid;
+        RETURN;
+    END IF;
+    SELECT coalesce(sum(message_count), 0) INTO v_recent
+      FROM device_batches WHERE device_id = v_device AND created_at > now() - interval '24 hours';
+    IF v_recent + p_count > p_daily_cap THEN
+        RETURN QUERY SELECT 'limit'::text, v_user;
+        RETURN;
+    END IF;
+    IF (SELECT count(*) FROM device_batches WHERE device_id = v_device AND status IN ('pending', 'processing')) >= 60 THEN
+        RETURN QUERY SELECT 'busy'::text, v_user;
+        RETURN;
+    END IF;
+    IF (SELECT count(*) FROM transactions WHERE user_id = v_user) >= p_max_transactions THEN
+        RETURN QUERY SELECT 'full'::text, v_user;
+        RETURN;
+    END IF;
+    INSERT INTO device_batches (device_id, user_id, message_count, payload) VALUES (v_device, v_user, p_count, p_payload);
+    UPDATE devices SET last_seen_at = now(), last_sync_at = now(), queued_total = queued_total + p_count WHERE id = v_device;
+    RETURN QUERY SELECT 'ok'::text, v_user;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION claim_device_batches(p_limit integer)
+    RETURNS TABLE (out_id uuid, out_device_id uuid, out_user_id uuid, out_payload jsonb, out_attempts integer)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    WITH picked AS (
+        SELECT b.id FROM device_batches b
+         WHERE b.status IN ('pending', 'processing') AND (b.lease_until IS NULL OR b.lease_until < now())
+         ORDER BY b.created_at, b.id
+         LIMIT least(greatest(coalesce(p_limit, 1), 1), 20)
+         FOR UPDATE SKIP LOCKED
+    )
+    UPDATE device_batches b
+       SET status = 'processing', attempts = b.attempts + 1, lease_until = now() + interval '5 minutes'
+      FROM picked p WHERE b.id = p.id
+    RETURNING b.id, b.device_id, b.user_id, b.payload, b.attempts;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION complete_device_batch(p_batch uuid, p_user uuid, p_inserted integer) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_device uuid;
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE device_batches SET status = 'done', payload = NULL, lease_until = NULL, error = NULL
+     WHERE id = p_batch AND user_id = p_user AND status = 'processing'
+    RETURNING device_id INTO v_device;
+    IF v_device IS NULL THEN
+        RETURN;
+    END IF;
+    UPDATE devices SET saved_total = saved_total + greatest(p_inserted, 0) WHERE id = v_device AND user_id = p_user;
+    IF p_inserted > 0 THEN
+        UPDATE users SET last_ingest_at = now() WHERE id = p_user;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION fail_device_batch(p_batch uuid, p_user uuid, p_error text, p_max_attempts integer) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE device_batches
+       SET status = CASE WHEN attempts >= p_max_attempts THEN 'failed' ELSE 'pending' END,
+           payload = CASE WHEN attempts >= p_max_attempts THEN NULL ELSE payload END,
+           lease_until = NULL, error = left(p_error, 500)
+     WHERE id = p_batch AND user_id = p_user AND status = 'processing';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION device_work_pending(p_user uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+    SELECT EXISTS (SELECT 1 FROM device_batches WHERE user_id = p_user AND status IN ('pending', 'processing'));
 $$;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC;
@@ -977,3 +1246,14 @@ GRANT EXECUTE ON FUNCTION outbox_has(uuid, text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION claim_outbox(integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION ack_outbox(bigint, boolean) TO pp_worker;
 GRANT EXECUTE ON FUNCTION purge_expired() TO pp_worker;
+GRANT SELECT (id, user_id, label, created_at, last_seen_at, last_sync_at, saved_total, queued_total, revoked_at) ON devices TO pp_worker;
+GRANT EXECUTE ON FUNCTION issue_device_code(uuid, bytea, integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION redeem_device_code(bytea, bytea, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION device_info(bytea, boolean) TO pp_api;
+GRANT EXECUTE ON FUNCTION revoke_device_key(bytea) TO pp_api;
+GRANT EXECUTE ON FUNCTION revoke_device(uuid, uuid) TO pp_worker;
+GRANT EXECUTE ON FUNCTION queue_device_batch(bytea, jsonb, integer, integer, integer) TO pp_api;
+GRANT EXECUTE ON FUNCTION claim_device_batches(integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION complete_device_batch(uuid, uuid, integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION fail_device_batch(uuid, uuid, text, integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION device_work_pending(uuid) TO pp_worker;
