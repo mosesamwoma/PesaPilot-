@@ -1,9 +1,4 @@
-import { ApiClient, ApiError, type ImportStatus, type MeSummary } from './api.ts';
-import { BatchBuilder, SmsScanner } from './smsScanner.ts';
-
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const POLL_MS = 1500;
-const POLL_LIMIT_MS = 10 * 60 * 1000;
+import { ApiClient, ApiError, type MeSummary } from './api.ts';
 
 type Child = Node | string;
 
@@ -22,7 +17,7 @@ function replaceApp(...nodes: Node[]): HTMLElement {
 }
 
 function heading(): HTMLElement {
-  return h('header', {}, h('h1', {}, 'PesaPilot-'), h('p', { class: 'muted' }, 'Import your M-Pesa history privately.'));
+  return h('header', {}, h('h1', {}, 'PesaPilot-'), h('p', { class: 'muted' }, 'Your M-Pesa summary, privately.'));
 }
 
 function message(title: string, text: string, isError = false): void {
@@ -60,123 +55,6 @@ function summaryCard(me: MeSummary): HTMLElement {
   return h('section', { class: 'card' }, h('h2', {}, 'Your data'), h('dl', {}, ...rows));
 }
 
-async function pollUntilDone(api: ApiClient, importId: string, onTick: (s: ImportStatus) => void): Promise<ImportStatus> {
-  const deadline = Date.now() + POLL_LIMIT_MS;
-  for (;;) {
-    const status = await api.status(importId);
-    onTick(status);
-    if (status.status === 'done' || status.status === 'failed') return status;
-    if (Date.now() > deadline) throw new ApiError(504, 'Processing is taking longer than expected. Check WhatsApp in a few minutes.');
-    await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS));
-  }
-}
-
-async function runImport(api: ApiClient, file: File, status: HTMLElement, bar: HTMLProgressElement): Promise<ImportStatus> {
-  if (file.size > MAX_FILE_BYTES) throw new ApiError(413, 'That file is too large.');
-  const head = await file.slice(0, 8192).text();
-  if (!head.includes('<smses') || !head.includes('backup_set=')) {
-    throw new ApiError(422, 'Only the XML backup made by the SMS Backup & Restore app is accepted.');
-  }
-  const start = await api.createImport();
-  const scanner = new SmsScanner();
-  let seq = 0;
-  let sent = 0;
-  let readBytes = 0;
-
-  const builder = new BatchBuilder(
-    { maxMessages: Math.min(start.max_batch_messages, 500), maxBytes: Math.max(10_000, start.max_batch_bytes - 2000) },
-    async (batch) => {
-      if (sent + batch.length > start.max_import_messages) throw new ApiError(413, 'That file has too many messages.');
-      await api.sendBatch(start.import_id, seq, batch);
-      seq += 1;
-      sent += batch.length;
-    },
-  );
-
-  const update = () => {
-    bar.value = file.size === 0 ? 0 : Math.min(1, readBytes / file.size);
-    status.textContent = `Reading your file… ${formatCount(scanner.stats.scanned)} messages scanned, ` +
-      `${formatCount(scanner.stats.kept)} M-Pesa messages found, ${formatCount(sent)} uploaded.`;
-  };
-
-  const reader = file.stream().getReader();
-  const decoder = new TextDecoder('utf-8');
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    readBytes += value.byteLength;
-    await builder.add(scanner.feed(decoder.decode(value, { stream: true })));
-    update();
-  }
-  await builder.add(scanner.feed(decoder.decode()));
-  await builder.add(scanner.finish());
-  await builder.finish();
-  readBytes = file.size;
-  update();
-
-  if (sent === 0) {
-    await api.complete(start.import_id);
-    throw new ApiError(422, 'No M-Pesa messages were found. Use an "SMS Backup & Restore" XML export that includes your M-Pesa inbox.');
-  }
-
-  await api.complete(start.import_id);
-  status.textContent = 'Processing on the server…';
-  return pollUntilDone(api, start.import_id, (s) => {
-    status.textContent = `Processing… ${s.batches_done} of ${s.batches_received} parts done.`;
-  });
-}
-
-function importCard(api: ApiClient, refresh: () => Promise<void>): HTMLElement {
-  const input = h('input', { type: 'file', accept: '.xml,text/xml,application/xml' }) as HTMLInputElement;
-  const drop = h('label', { class: 'drop' }, h('strong', {}, 'Choose your SMS backup (.xml)'),
-    h('p', { class: 'muted' }, 'Your phone reads the file here. Only M-Pesa messages are uploaded; everything else stays on your device.'), input);
-  const bar = h('progress', { max: '1', value: '0' }) as HTMLProgressElement;
-  const status = h('p', { class: 'muted', role: 'status' });
-  const result = h('div');
-  const card = h('section', { class: 'card' }, h('h2', {}, 'Import or update M-Pesa history'), drop, bar, status, result);
-  bar.hidden = true;
-
-  const handle = async (file: File | undefined) => {
-    if (file === undefined) return;
-    input.disabled = true;
-    bar.hidden = false;
-    result.replaceChildren();
-    try {
-      const outcome = await runImport(api, file, status, bar);
-      status.textContent = '';
-      bar.hidden = true;
-      const ok = outcome.status === 'done';
-      result.replaceChildren(
-        h('p', { class: ok ? 'ok' : 'error' }, ok ? 'Import finished.' : 'Import failed.'),
-        h('dl', {}, h('dt', {}, 'New transactions'), h('dd', {}, formatCount(outcome.inserted)),
-          h('dt', {}, 'Already stored'), h('dd', {}, formatCount(outcome.duplicates)),
-          h('dt', {}, 'Skipped messages'), h('dd', {}, formatCount(outcome.rejected))),
-        h('p', {}, ok
-          ? 'Go back to WhatsApp and send "today". Next time, upload a newer backup here or paste new M-Pesa messages in the chat: anything already stored is skipped.'
-          : 'Send "upload" on WhatsApp for a fresh link and try again.'),
-      );
-      await refresh();
-    } catch (error) {
-      bar.hidden = true;
-      status.textContent = '';
-      result.replaceChildren(h('p', { class: 'error' }, explain(error)));
-    } finally {
-      input.disabled = false;
-      input.value = '';
-    }
-  };
-
-  input.addEventListener('change', () => void handle(input.files?.[0]));
-  drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('over'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (event) => {
-    event.preventDefault();
-    drop.classList.remove('over');
-    void handle(event.dataTransfer?.files?.[0]);
-  });
-  return card;
-}
-
 function accountCard(api: ApiClient): HTMLElement {
   const notice = h('p', { class: 'muted', role: 'status' });
   const download = h('button', { class: 'secondary', type: 'button' }, 'Download my data');
@@ -212,7 +90,7 @@ function accountCard(api: ApiClient): HTMLElement {
   });
 
   return h('section', { class: 'card' }, h('h2', {}, 'Your data, your control'),
-    h('p', { class: 'muted' }, 'We keep parsed transaction details only. The raw SMS text is discarded once your upload is processed.'),
+    h('p', { class: 'muted' }, 'We keep parsed transaction details only. The raw SMS text is discarded as soon as it is processed.'),
     download, h('p', {}), confirm, erase, notice);
 }
 
@@ -231,22 +109,12 @@ async function main(): Promise<void> {
   }
 
   const holder = h('div');
-  const importHolder = h('div');
-  let rendered = false;
-  const refresh = async () => {
-    try {
-      const me = await api.me();
-      holder.replaceChildren(summaryCard(me));
-      if (!rendered) {
-        rendered = true;
-        importHolder.replaceChildren(importCard(api, refresh));
-      }
-    } catch (error) {
-      holder.replaceChildren(h('p', { class: 'error' }, explain(error)));
-    }
-  };
-  replaceApp(heading(), holder, importHolder, accountCard(api));
-  await refresh();
+  replaceApp(heading(), holder, accountCard(api));
+  try {
+    holder.replaceChildren(summaryCard(await api.me()));
+  } catch (error) {
+    holder.replaceChildren(h('p', { class: 'error' }, explain(error)));
+  }
 }
 
 void main();

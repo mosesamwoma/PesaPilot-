@@ -3,15 +3,12 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any, BinaryIO, Dict, List, Optional, Tuple
-
-from lxml import etree
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.constants import INCOME_TYPES, SPENDING_TYPES
 from src.parse_sms import MpesaParser
 from src.timeutil import now_nairobi
 
-BATCH_SIZE = 250
 MAX_BODY_CHARS = 2000
 EARLIEST = datetime(2007, 1, 1)
 
@@ -101,7 +98,7 @@ def _normalize(record: Dict[str, Any]) -> Dict[str, Any] | None:
     }
 
 
-def parse_web_batch(messages: List[Dict[str, Any]],
+def parse_message_batch(messages: List[Dict[str, Any]],
                     parser: Optional[MpesaParser] = None) -> Tuple[List[Dict[str, Any]], int]:
     parser = parser or MpesaParser()
     normalized: List[Dict[str, Any]] = []
@@ -142,82 +139,9 @@ def parse_device_batch(messages: List[Dict[str, Any]],
         if not isinstance(item, dict) or not _is_mpesa_sender(item.get('sender')):
             unreadable.append(index)
             continue
-        parsed, rejected = parse_web_batch([{'b': item.get('body'), 't': item.get('received_at_ms')}], parser)
+        parsed, rejected = parse_message_batch([{'b': item.get('body'), 't': item.get('received_at_ms')}], parser)
         if rejected or not parsed:
             unreadable.append(index)
             continue
         rows.append(parsed[0])
     return rows, unreadable
-
-
-def _consume(context, parser: MpesaParser, records: Dict[str, Dict[str, Any]], counters: List[int]) -> None:
-    for _, elem in context:
-        try:
-            if not parser._is_inbound_mpesa(elem):
-                continue
-            counters[0] += 1
-            if len(elem.get('body') or '') > MAX_BODY_CHARS:
-                counters[1] += 1
-                continue
-            normalized = _normalize(parser._parse_sms(elem) or {})
-            if normalized is None:
-                counters[1] += 1
-                continue
-            tx_id = normalized['transaction_id']
-            previous = records.get(tx_id)
-            if previous is not None:
-                counters[2] += 1
-                if previous.get('balance') is None and normalized.get('balance') is not None:
-                    records[tx_id] = normalized
-                continue
-            records[tx_id] = normalized
-        finally:
-            elem.clear()
-            while elem.getprevious() is not None:
-                parent = elem.getparent()
-                if parent is None:
-                    break
-                del parent[0]
-
-
-BACKUP_APP_ERROR = 'Only the XML backup made by the SMS Backup & Restore app is accepted.'
-
-
-def _require_backup_format(fileobj: BinaryIO) -> None:
-    head = fileobj.read(8192)
-    fileobj.seek(0)
-    if b'<smses' not in head or b'backup_set=' not in head:
-        raise ValueError(BACKUP_APP_ERROR)
-
-
-def parse_xml_batches(fileobj: BinaryIO, max_transactions: int) -> Tuple[List[List[Dict[str, Any]]], int, int, int]:
-    _require_backup_format(fileobj)
-    parser = MpesaParser()
-    records: Dict[str, Dict[str, Any]] = {}
-    counters = [0, 0, 0]
-    context = etree.iterparse(
-        fileobj,
-        events=('end',),
-        tag='sms',
-        recover=True,
-        resolve_entities=False,
-        no_network=True,
-        load_dtd=False,
-        huge_tree=False,
-    )
-    try:
-        _consume(context, parser, records, counters)
-    except etree.LxmlError as exc:
-        raise ValueError('That file is not a valid SMS backup XML.') from exc
-    messages_seen, rejected, duplicates = counters
-    if messages_seen == 0:
-        raise ValueError(BACKUP_APP_ERROR)
-
-    ordered = sorted(records.values(), key=lambda row: (row['timestamp'], row['transaction_id']))
-    if len(ordered) > max_transactions:
-        raise ValueError(
-            f"File contains {len(ordered)} transactions; this account allows {max_transactions}."
-        )
-
-    batches = [ordered[i:i + BATCH_SIZE] for i in range(0, len(ordered), BATCH_SIZE)]
-    return batches, messages_seen, rejected, duplicates

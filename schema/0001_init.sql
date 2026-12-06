@@ -578,232 +578,6 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION begin_import(p_user uuid, p_source text, p_file_hash bytea, p_file_name text,
-                             p_bytes_total bigint, p_max_transactions integer)
-    RETURNS TABLE (out_import_id uuid, out_outcome text)
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_id uuid;
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    IF p_source NOT IN ('xml', 'browser') THEN
-        RAISE EXCEPTION 'invalid source';
-    END IF;
-    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT NULL::uuid, 'inactive'::text;
-        RETURN;
-    END IF;
-    IF p_file_hash IS NOT NULL AND EXISTS (
-        SELECT 1 FROM imports WHERE user_id = p_user AND file_hash = p_file_hash AND status IN ('open', 'running', 'done')
-    ) THEN
-        RETURN QUERY SELECT NULL::uuid, 'same_file'::text;
-        RETURN;
-    END IF;
-    UPDATE imports SET status = 'closed', completed_at = now(), updated_at = now()
-     WHERE user_id = p_user AND status = 'open' AND updated_at < now() - interval '2 hours';
-    IF EXISTS (SELECT 1 FROM imports WHERE user_id = p_user AND status IN ('open', 'running')) THEN
-        RETURN QUERY SELECT NULL::uuid, 'busy'::text;
-        RETURN;
-    END IF;
-    IF (SELECT count(*) FROM transactions WHERE user_id = p_user) >= p_max_transactions THEN
-        RETURN QUERY SELECT NULL::uuid, 'limit'::text;
-        RETURN;
-    END IF;
-    INSERT INTO imports (user_id, source, file_hash, file_name, bytes_total)
-        VALUES (p_user, p_source, p_file_hash, left(p_file_name, 200), greatest(p_bytes_total, 0))
-    RETURNING id INTO v_id;
-    RETURN QUERY SELECT v_id, 'ok'::text;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION append_import_batch(p_import uuid, p_user uuid, p_seq integer, p_message_count integer,
-                                    p_payload jsonb, p_rejected integer) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_status text;
-    v_source text;
-    v_inserted integer;
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    IF p_message_count < 0 OR p_message_count > 5000 OR p_seq < 0 OR p_seq > 10000 THEN
-        RAISE EXCEPTION 'invalid batch';
-    END IF;
-    SELECT status, source INTO v_status, v_source FROM imports WHERE id = p_import AND user_id = p_user FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'import not found';
-    END IF;
-    IF v_status <> 'open' THEN
-        RAISE EXCEPTION 'import is not open';
-    END IF;
-    INSERT INTO import_batches (import_id, user_id, seq, message_count, payload)
-        VALUES (p_import, p_user, p_seq, p_message_count, p_payload)
-    ON CONFLICT (import_id, seq) DO NOTHING;
-    GET DIAGNOSTICS v_inserted = ROW_COUNT;
-    IF v_inserted = 1 THEN
-        UPDATE imports
-           SET batches_received = batches_received + 1,
-               messages_received = messages_received + CASE WHEN v_source = 'browser' THEN p_message_count ELSE 0 END,
-               rejected = rejected + greatest(p_rejected, 0),
-               updated_at = now()
-         WHERE id = p_import AND user_id = p_user;
-    END IF;
-    RETURN v_inserted = 1;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION finalize_import(p_import uuid, p_user uuid) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_status text;
-    v_received integer;
-    v_open integer;
-    v_failed integer;
-BEGIN
-    SELECT status, batches_received INTO v_status, v_received
-      FROM imports WHERE id = p_import AND user_id = p_user FOR UPDATE;
-    IF v_status IS DISTINCT FROM 'running' THEN
-        RETURN;
-    END IF;
-    SELECT count(*) FILTER (WHERE status IN ('pending', 'processing')),
-           count(*) FILTER (WHERE status = 'failed')
-      INTO v_open, v_failed
-      FROM import_batches WHERE import_id = p_import AND user_id = p_user;
-    IF v_open > 0 THEN
-        RETURN;
-    END IF;
-    IF v_failed > 0 OR v_received = 0 THEN
-        UPDATE imports SET status = 'failed', completed_at = now(), updated_at = now(),
-               error = coalesce(error, CASE WHEN v_received = 0 THEN 'no transactions were received' ELSE 'a batch could not be processed' END)
-         WHERE id = p_import AND user_id = p_user;
-        RETURN;
-    END IF;
-    UPDATE imports SET status = 'done', completed_at = now(), updated_at = now()
-     WHERE id = p_import AND user_id = p_user;
-    UPDATE users SET import_sealed_at = coalesce(import_sealed_at, now()), last_ingest_at = now()
-     WHERE id = p_user;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION start_import(p_import uuid, p_user uuid, p_messages_seen integer, p_rejected integer, p_duplicates integer)
-    RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_source text;
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    UPDATE imports
-       SET status = 'running',
-           messages_received = CASE WHEN source = 'xml' THEN greatest(p_messages_seen, 0) ELSE messages_received END,
-           rejected = rejected + greatest(p_rejected, 0),
-           duplicates = duplicates + greatest(p_duplicates, 0),
-           updated_at = now()
-     WHERE id = p_import AND user_id = p_user AND status = 'open'
-    RETURNING source INTO v_source;
-    IF v_source IS NULL THEN
-        RETURN;
-    END IF;
-    PERFORM finalize_import(p_import, p_user);
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION complete_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_inserted integer, p_duplicates integer)
-    RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_changed integer;
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    UPDATE import_batches SET status = 'done', payload = NULL, lease_until = NULL, error = NULL
-     WHERE id = p_batch AND import_id = p_import AND user_id = p_user AND status <> 'done';
-    GET DIAGNOSTICS v_changed = ROW_COUNT;
-    IF v_changed = 1 THEN
-        UPDATE imports
-           SET batches_done = batches_done + 1,
-               inserted = inserted + greatest(p_inserted, 0),
-               duplicates = duplicates + greatest(p_duplicates, 0),
-               updated_at = now()
-         WHERE id = p_import AND user_id = p_user;
-    END IF;
-    PERFORM finalize_import(p_import, p_user);
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION claim_finished_imports(p_limit integer)
-    RETURNS TABLE (out_user_id uuid, out_import_id uuid, out_status text, out_inserted integer,
-                   out_duplicates integer, out_source text)
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-BEGIN
-    RETURN QUERY
-    UPDATE imports i SET notified_at = now()
-     WHERE i.id IN (
-        SELECT x.id FROM imports x
-         WHERE x.notified_at IS NULL AND x.status IN ('done', 'failed')
-           AND x.completed_at > now() - interval '1 day'
-         ORDER BY x.completed_at
-         LIMIT greatest(p_limit, 1)
-         FOR UPDATE SKIP LOCKED
-     )
-    RETURNING i.user_id, i.id, i.status, i.inserted, i.duplicates, i.source;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION fail_import_batch(p_batch uuid, p_import uuid, p_user uuid, p_error text, p_max_attempts integer)
-    RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_attempts integer;
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    UPDATE import_batches
-       SET status = CASE WHEN attempts >= p_max_attempts THEN 'failed' ELSE 'pending' END,
-           lease_until = NULL, error = left(p_error, 500)
-     WHERE id = p_batch AND import_id = p_import AND user_id = p_user AND status = 'processing'
-    RETURNING attempts INTO v_attempts;
-    IF v_attempts IS NOT NULL AND v_attempts >= p_max_attempts THEN
-        UPDATE imports SET error = left(p_error, 500), updated_at = now() WHERE id = p_import AND user_id = p_user;
-        PERFORM finalize_import(p_import, p_user);
-    END IF;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION claim_import_batches(p_limit integer)
-    RETURNS TABLE (out_id uuid, out_import_id uuid, out_user_id uuid, out_seq integer, out_payload jsonb, out_attempts integer)
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-BEGIN
-    RETURN QUERY
-    WITH picked AS (
-        SELECT b.id FROM import_batches b
-         WHERE b.status IN ('pending', 'processing') AND (b.lease_until IS NULL OR b.lease_until < now())
-         ORDER BY b.created_at, b.id
-         LIMIT least(greatest(coalesce(p_limit, 1), 1), 20)
-         FOR UPDATE SKIP LOCKED
-    )
-    UPDATE import_batches b
-       SET status = 'processing', attempts = b.attempts + 1, lease_until = now() + interval '5 minutes'
-      FROM picked p WHERE b.id = p.id
-    RETURNING b.id, b.import_id, b.user_id, b.seq, b.payload, b.attempts;
-END;
-$$;
-
 CREATE OR REPLACE FUNCTION list_users_for(p_kind text) RETURNS TABLE (out_user_id uuid)
     LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -896,8 +670,6 @@ $$;
 CREATE OR REPLACE FUNCTION purge_expired() RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
-DECLARE
-    r record;
 BEGIN
     DELETE FROM link_tokens WHERE expires_at < now() - interval '1 day';
     DELETE FROM sessions WHERE expires_at < now();
@@ -913,14 +685,9 @@ BEGIN
      WHERE pending_action IS NOT NULL AND pending_action_expires < now();
     UPDATE users SET pending_command = NULL, pending_command_expires = NULL
      WHERE status = 'active' AND pending_command IS NOT NULL AND pending_command_expires < now();
-    UPDATE imports SET status = 'closed', completed_at = now(), updated_at = now()
-     WHERE status = 'open' AND batches_received = 0 AND updated_at < now() - interval '2 hours';
-    UPDATE imports SET status = 'running', updated_at = now()
-     WHERE status = 'open' AND batches_received > 0 AND updated_at < now() - interval '2 hours';
-    FOR r IN SELECT id, user_id FROM imports WHERE status = 'running' LOOP
-        PERFORM finalize_import(r.id, r.user_id);
-    END LOOP;
-    UPDATE import_batches SET payload = NULL WHERE status IN ('done', 'failed') AND payload IS NOT NULL;
+    UPDATE imports SET status = 'closed', completed_at = now(), updated_at = now() WHERE status IN ('open', 'running');
+    UPDATE import_batches SET status = 'failed', lease_until = NULL WHERE status IN ('pending', 'processing');
+    UPDATE import_batches SET payload = NULL WHERE payload IS NOT NULL;
     DELETE FROM imports WHERE status IN ('done', 'failed', 'closed') AND completed_at < now() - interval '30 days';
     DELETE FROM users WHERE status = 'pending_consent' AND created_at < now() - interval '7 days';
     DELETE FROM users WHERE last_seen_at < now() - interval '365 days';
@@ -1193,6 +960,15 @@ AS $$
     SELECT EXISTS (SELECT 1 FROM device_batches WHERE user_id = p_user AND status IN ('pending', 'processing'));
 $$;
 
+DROP FUNCTION IF EXISTS begin_import(uuid, text, bytea, text, bigint, integer);
+DROP FUNCTION IF EXISTS append_import_batch(uuid, uuid, integer, integer, jsonb, integer);
+DROP FUNCTION IF EXISTS finalize_import(uuid, uuid);
+DROP FUNCTION IF EXISTS start_import(uuid, uuid, integer, integer, integer);
+DROP FUNCTION IF EXISTS complete_import_batch(uuid, uuid, uuid, integer, integer);
+DROP FUNCTION IF EXISTS claim_finished_imports(integer);
+DROP FUNCTION IF EXISTS fail_import_batch(uuid, uuid, uuid, text, integer);
+DROP FUNCTION IF EXISTS claim_import_batches(integer);
+
 REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 GRANT USAGE ON SCHEMA app TO pp_api, pp_worker, pp_query;
@@ -1228,18 +1004,11 @@ GRANT EXECUTE ON FUNCTION resolve_session(bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION peek_link_token(bytea, text) TO pp_api;
 GRANT EXECUTE ON FUNCTION consume_link_token(bytea, text) TO pp_api;
 GRANT EXECUTE ON FUNCTION issue_link_token(uuid, bytea, integer, text) TO pp_api, pp_worker;
-GRANT EXECUTE ON FUNCTION begin_import(uuid, text, bytea, text, bigint, integer) TO pp_api;
-GRANT EXECUTE ON FUNCTION append_import_batch(uuid, uuid, integer, integer, jsonb, integer) TO pp_api;
-GRANT EXECUTE ON FUNCTION start_import(uuid, uuid, integer, integer, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION delete_current_user() TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION identify_user(bytea[], text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION register_user(bytea[], text, text, boolean, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION pin_attempt(uuid, boolean, integer, boolean) TO pp_worker;
 GRANT EXECUTE ON FUNCTION consume_llm_quota(uuid, integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION complete_import_batch(uuid, uuid, uuid, integer, integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION fail_import_batch(uuid, uuid, uuid, text, integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION claim_import_batches(integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION claim_finished_imports(integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION list_users_for(text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION enqueue_outbox(uuid, text, text, text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION outbox_has(uuid, text) TO pp_worker;

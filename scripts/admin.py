@@ -47,16 +47,16 @@ def cmd_revoke(conn, _args) -> None:
 def cmd_users(conn, _args) -> None:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT u.id, u.status, u.created_at, u.last_seen_at, u.import_sealed_at IS NOT NULL, "
+            "SELECT u.id, u.status, u.created_at, u.last_seen_at, (SELECT count(*) FROM app.devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL), "
             "u.daily_summary, u.weekly_summary, u.monthly_summary, (SELECT count(*) FROM app.transactions t WHERE t.user_id = u.id) "
             "FROM app.users u ORDER BY u.created_at"
         )
         rows = cur.fetchall()
     print(f"{len(rows)} user(s)")
-    for uid, status, created, seen, imported, daily, weekly, monthly, count in rows:
+    for uid, status, created, seen, phones, daily, weekly, monthly, count in rows:
         seen_text = f"{seen:%Y-%m-%d}" if seen else "never"
         print(f"{uid}  {status:<15} created {created:%Y-%m-%d}  seen {seen_text}  "
-              f"transactions {count}  imported {'yes' if imported else 'no'}  daily {daily}  weekly {weekly}  monthly {monthly}")
+              f"transactions {count}  phones {phones}  daily {daily}  weekly {weekly}  monthly {monthly}")
 
 
 def cmd_reset_pin(conn, args) -> None:

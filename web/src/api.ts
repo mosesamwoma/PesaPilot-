@@ -1,5 +1,3 @@
-import type { SmsRecord } from './smsScanner.ts';
-
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -7,35 +5,15 @@ export class ApiError extends Error {
   }
 }
 
-export interface ImportStatus {
-  import_id: string;
-  status: 'open' | 'closed' | 'running' | 'done' | 'failed';
-  batches_received: number;
-  batches_done: number;
-  messages_received: number;
-  inserted: number;
-  duplicates: number;
-  rejected: number;
-}
-
 export interface MeSummary {
   status: string;
+  daily_summary: boolean;
   weekly_summary: boolean;
   monthly_summary: boolean;
-  import_sealed: boolean;
   transactions: number;
   first_transaction: string | null;
   last_transaction: string | null;
 }
-
-export interface ImportStart {
-  import_id: string;
-  max_batch_messages: number;
-  max_batch_bytes: number;
-  max_import_messages: number;
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class ApiClient {
   private session: string | null = null;
@@ -74,33 +52,6 @@ export class ApiClient {
 
   me(): Promise<MeSummary> {
     return this.request('GET', '/v1/me');
-  }
-
-  createImport(): Promise<ImportStart> {
-    return this.request('POST', '/v1/imports');
-  }
-
-  async sendBatch(importId: string, seq: number, messages: SmsRecord[]): Promise<void> {
-    let attempt = 0;
-    for (;;) {
-      try {
-        await this.request('POST', `/v1/imports/${importId}/batches`, { seq, messages });
-        return;
-      } catch (error) {
-        const retryable = !(error instanceof ApiError) || error.status === 429 || error.status >= 500;
-        attempt += 1;
-        if (!retryable || attempt >= 5) throw error;
-        await sleep(Math.min(500 * 2 ** attempt, 8000));
-      }
-    }
-  }
-
-  complete(importId: string): Promise<ImportStatus> {
-    return this.request('POST', `/v1/imports/${importId}/complete`);
-  }
-
-  status(importId: string): Promise<ImportStatus> {
-    return this.request('GET', `/v1/imports/${importId}`);
   }
 
   async exportData(): Promise<Blob> {

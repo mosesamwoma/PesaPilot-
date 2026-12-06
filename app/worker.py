@@ -22,7 +22,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 HEARTBEAT = pathlib.Path(os.getenv('PP_WORKER_HEARTBEAT', '/tmp/pp-worker-alive'))
-BATCH_LIMIT = env_int('PP_IMPORT_BATCH_LIMIT', 10, 1, 20)
+BATCH_LIMIT = env_int('PP_SYNC_BATCH_LIMIT', 10, 1, 20)
 FANOUT_SECONDS = env_int('PP_FANOUT_SECONDS', 300, 30, 86_400)
 POLL_SECONDS = 2
 DAILY_HOUR = env_int('PP_DAILY_SUMMARY_HOUR', 22, 0, 23)
@@ -43,34 +43,6 @@ def _decode_payload(raw: Any) -> List[Dict[str, Any]]:
     if not isinstance(value, list):
         raise ValueError('invalid batch payload')
     return [row for row in value if isinstance(row, dict)]
-
-
-def process_import_batches() -> int:
-    db = database('pp_worker')
-    claims = db.claim_import_batches(BATCH_LIMIT)
-    done = 0
-    for batch in claims:
-        batch_id = batch['id']
-        uid = batch['user_id']
-        import_id = batch['import_id']
-        attempts = int(batch.get('attempts') or 0)
-        try:
-            payload = _decode_payload(batch.get('payload'))
-            view = db.for_user(uid)
-            inserted = view.insert_transactions(
-                pd.DataFrame(payload), batch_size=200, overwrite=False,
-                import_id=import_id, count_inserts_only=True,
-            )
-            duplicates = max(0, len(payload) - inserted)
-            db.complete_import_batch(batch_id, uid, import_id, inserted, duplicates)
-            done += 1
-        except Exception as exc:
-            logger.warning('Import batch %s failed (attempt %s): %s', batch_id, attempts, exc)
-            try:
-                db.fail_import_batch(batch_id, uid, import_id, str(exc)[:500], 3)
-            except Exception as inner:
-                logger.warning('Could not record failure for batch %s: %s', batch_id, inner)
-    return done
 
 
 def process_device_batches() -> int:
@@ -187,9 +159,6 @@ def fanout_budget_alerts() -> int:
 
 
 def run_once() -> None:
-    processed = process_import_batches()
-    if processed:
-        logger.info('Processed %s import batch(es)', processed)
     synced = process_device_batches()
     if synced:
         logger.info('Processed %s device batch(es)', synced)

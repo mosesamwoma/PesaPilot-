@@ -185,9 +185,8 @@ def help_text(dashboard: bool = False) -> str:
         manual_sms=(
             "\n**ADD NEW TRANSACTIONS**:\n"
             "  • Paste the full M-Pesa message here, then send your PIN when asked (a few messages at once also work)\n"
-            "  • Or send \"Upload\" and add a newer SMS Backup & Restore file: anything already stored is skipped\n"
+            "  • With the PesaSync app connected you never need to: new messages arrive on their own\n"
             "\n**ACCOUNT**:\n"
-            "  • \"Upload\" → one-time private link for your SMS Backup & Restore XML (use it as often as you like)\n"
             "  • \"Dashboard\" → private web dashboard link\n"
             "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaSync app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
@@ -312,7 +311,7 @@ def period_label(days: Optional[int]) -> str:
 def daily_summary_text(summary: Dict, manual_sms_hint: bool = True) -> str:
     if not summary or summary.get('total_transactions', 0) == 0:
         hint = (
-            "Paste an M-Pesa message here, or send \"upload\" to add a newer SMS backup."
+            "Paste an M-Pesa message here, or open the PesaSync app so it can catch up."
             if manual_sms_hint else "Start tracking by adding M-Pesa transactions."
         )
         return f"No transactions recorded today.\n\n{hint}"

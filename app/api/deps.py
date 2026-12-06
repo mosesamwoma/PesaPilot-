@@ -166,10 +166,9 @@ class HostGuardMiddleware:
 
 class BodyLimitMiddleware:
 
-    def __init__(self, asgi_app, default_bytes: int, upload_bytes: int):
+    def __init__(self, asgi_app, default_bytes: int):
         self.asgi_app = asgi_app
         self.default_bytes = int(default_bytes)
-        self.upload_bytes = int(upload_bytes)
 
     @staticmethod
     async def _reject(send, status: int, message: str) -> None:
@@ -189,8 +188,7 @@ class BodyLimitMiddleware:
             await self.asgi_app(scope, receive, send)
             return
 
-        path = scope.get('path', '')
-        limit = self.upload_bytes if path.startswith('/u/') else self.default_bytes
+        limit = self.default_bytes
         declared = None
         for name, value in scope.get('headers', []):
             if name == b'content-length':

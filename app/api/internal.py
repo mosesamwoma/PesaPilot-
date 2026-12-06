@@ -78,7 +78,7 @@ SUPPORT_CONTACT = env('PP_SUPPORT_CONTACT', 'the PesaPilot- operator')[:120]
 LLM_DAILY_LIMIT = env_int('PP_LLM_DAILY_LIMIT', 20, 0, 10000)
 INBOUND_PER_MIN = env_int('PP_INBOUND_PER_MIN', 20, 0, 240)
 GLOBAL_PER_MIN = env_int('PP_INBOUND_GLOBAL_PER_MIN', 1200, 0, 100_000)
-UPLOAD_TTL = env_int('PP_UPLOAD_LINK_TTL_SECONDS', 900, 60, 3600)
+APP_DOWNLOAD_URL = env('PP_APP_DOWNLOAD_URL', '')[:300]
 LINK_TTL = env_int('PP_LINK_TTL_SECONDS', 3600, 60, 3600)
 
 _sender_limiter = SlidingWindowLimiter(max(1, INBOUND_PER_MIN), 60, max_keys=16384)
@@ -128,7 +128,7 @@ app = FastAPI(
     title='PesaPilot core API', version='2.1', lifespan=lifespan,
     docs_url=None, redoc_url=None, openapi_url=None,
 )
-app.add_middleware(BodyLimitMiddleware, default_bytes=256 * 1024, upload_bytes=256 * 1024)
+app.add_middleware(BodyLimitMiddleware, default_bytes=256 * 1024)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(HostGuardMiddleware)
 
@@ -146,44 +146,53 @@ def _consent_text() -> str:
     )
 
 
-BACKUP_APP_URL = 'https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore'
+def _app_line() -> str:
+    if APP_DOWNLOAD_URL:
+        return f'Get the PesaSync app: {APP_DOWNLOAD_URL}'
+    return 'Ask the administrator for the PesaSync app.'
 
 
 def _welcome_text() -> str:
     return (
-        'You are all set. Next, load your M-Pesa history:\n'
-        f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
-        '2. In the app, back up your messages to an XML file on your phone.\n'
-        '3. Send "upload" here, enter your PIN and open the private one-time link to upload that file.\n'
-        'Only the XML made by that app is accepted. You can upload a newer backup any time, for example '
-        'once a week: transactions already stored are skipped. For a single new payment, just paste the '
-        'M-Pesa message here and unlock with your PIN. A short summary also arrives every night at 10 PM; '
-        'send "daily off" to stop it. Send "help" for everything else.'
+        'You are all set. Next, connect your phone so I can read your M-Pesa messages for you:\n'
+        f'1. {_app_line()}\n'
+        '2. Open the app and allow SMS access.\n'
+        '3. Send "link" here, enter your PIN, and type the code I give you into the app.\n'
+        'That is the only setup. New M-Pesa messages then arrive on their own, and a short summary comes every '
+        'night at 10 PM (send "daily off" to stop it). On an iPhone, paste each M-Pesa message here instead. '
+        'Send "help" for everything else.'
     )
 
 
-def _need_upload_text() -> str:
+def _need_data_text() -> str:
     return (
-        'I can answer once your M-Pesa history is loaded.\n'
-        f'1. Install the SMS Backup & Restore app: {BACKUP_APP_URL}\n'
-        '2. Back up your messages to an XML file.\n'
-        '3. Send "upload" here, enter your PIN and use the private one-time link to upload it.\n'
-        'If you use the PesaSync app instead, send "link" and type the code it gives you into the app.'
+        'I can answer once your phone is connected.\n'
+        f'1. {_app_line()}\n'
+        '2. Open the app and allow SMS access.\n'
+        '3. Send "link" here and type the code into the app.\n'
+        'On an iPhone, paste an M-Pesa message here and unlock with your PIN.'
     )
 
 
-def _import_gate(db, uid: str, row: Dict) -> Optional[Reply]:
-    if db.import_in_progress(uid):
-        return ['Your upload is still being processed. Give it a minute, then ask again.']
+def _retired_upload_text() -> str:
+    return (
+        'Uploading a backup file is no longer needed. The PesaSync app sends your M-Pesa messages by itself: '
+        f'{_app_line()} Then send "link" here to connect it.'
+    )
+
+
+def _data_gate(db, uid: str, row: Dict) -> Optional[Reply]:
+    if db.device_work_pending(uid):
+        return ['Your phone is still sending your messages. Give it a minute, then ask again.']
     if db.transaction_count(uid) > 0:
         return None
-    return [_need_upload_text()]
+    return [_need_data_text()]
 
 
 def _usage_text() -> str:
     return (
         'To add a transaction, paste the full M-Pesa message here and unlock with your PIN when asked. '
-        'To add many at once, upload a newer SMS Backup & Restore file with "upload".'
+        'With the PesaSync app connected you never need to: new messages arrive on their own.'
     )
 
 
@@ -191,22 +200,13 @@ def _normalize(result: Reply) -> Out:
     return result if isinstance(result, Out) else Out(replies=list(result))
 
 
-def _link(kind: str, token: str) -> str:
-    base = public_base_url()
-    return f'{base}/u/{token}' if kind == 'upload' else f'{base}/#t={token}'
-
-
-def _issue_link(db, uid: str, kind: str) -> List[str]:
+def _issue_dashboard_link(db, uid: str) -> List[str]:
     token = secrets.token_hex(32)
-    outcome = db.issue_link_token(uid, hash_token(token), UPLOAD_TTL if kind == 'upload' else LINK_TTL, kind)
-    if outcome == 'busy':
-        return ['An import is already in progress. Wait for it to finish, then check "summary".']
+    outcome = db.issue_link_token(uid, hash_token(token), LINK_TTL, 'dashboard')
     if outcome != 'ok':
         return ['I could not create a link right now. Please try again.']
-    audit(uid, f'link_{kind}', role='pp_worker')
-    if kind == 'upload':
-        return [f'Private one-time upload link (valid {UPLOAD_TTL // 60} minutes): {_link(kind, token)}']
-    return [f'Private dashboard link (valid {LINK_TTL // 60} minutes): {_link(kind, token)}']
+    audit(uid, 'link_dashboard', role='pp_worker')
+    return [f'Private dashboard link (valid {LINK_TTL // 60} minutes): {public_base_url()}/#t={token}']
 
 
 def _gate(db, uid: str, row: Dict, command: str) -> Reply:
@@ -339,14 +339,12 @@ def _run_protected(db, uid: str, command: str) -> Reply:
         return _answer_question(uid, sanitize_for_prompt(stripped[4:], 500))
     if stripped.startswith('save:'):
         return _save_pasted(uid, stripped[5:])
-    if stripped == 'upload':
-        return _issue_link(db, uid, 'upload')
     if stripped == 'link':
         return _issue_device_code(db, uid)
     if stripped.startswith('unlink:'):
         return _unlink(db, uid, stripped[7:])
     if stripped == 'dashboard':
-        return _issue_link(db, uid, 'dashboard')
+        return _issue_dashboard_link(db, uid)
     if stripped == 'pinchange':
         db.set_pending_command(uid, 'newpin', PENDING_MINUTES)
         return ['Send the new 4-12 digit PIN.']
@@ -390,7 +388,7 @@ def _save_pasted(uid: str, text: str) -> List[str]:
 
 
 def _paste_entry(db, uid: str, row: Dict, text: str) -> Reply:
-    blocked = _import_gate(db, uid, row)
+    blocked = _data_gate(db, uid, row)
     if blocked is not None:
         return blocked
     if row.get('pin_locked'):
@@ -439,7 +437,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
 
     manual = MANUAL_RE.match(sanitize_multiline(raw_text, 2000))
     if manual:
-        blocked = _import_gate(db, uid, row)
+        blocked = _data_gate(db, uid, row)
         if blocked is not None:
             return blocked
         return _manual_entry(db, uid, row, manual.group(1), manual.group(2))
@@ -507,7 +505,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if lowered in ('help', '/help', '?'):
         return [_clip(help_text(dashboard=False))]
     if lowered in ('upload', '/upload'):
-        return _gate(db, uid, row, 'upload')
+        return [_retired_upload_text()]
     if lowered in ('link', '/link', 'pair'):
         return _gate(db, uid, row, 'link')
     if lowered in ('devices', 'phones', 'sync', '/devices'):
@@ -532,7 +530,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     intent, arg = detect_intent(lowered)
     if intent == 'smalltalk':
         return [local_qa.smalltalk_reply(lowered) or 'Hello! Send "help" to see what I can do.']
-    blocked = _import_gate(db, uid, row)
+    blocked = _data_gate(db, uid, row)
     if blocked is not None:
         return blocked
     analyzer = analyzer_for(uid, 'pp_worker')

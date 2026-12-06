@@ -1319,7 +1319,7 @@ Columns:
             "coalesce(pin_locked_until > now(), false) AS pin_locked, "
             "CASE WHEN pending_command_expires > now() THEN pending_command END AS pending_command, "
             "coalesce(pending_action = 'delete' AND pending_action_expires > now(), false) AS delete_pending, "
-            "import_sealed_at IS NOT NULL AS import_sealed, last_ingest_at, created_at "
+            "last_ingest_at, created_at "
             "FROM users WHERE id = %s::uuid",
             (uid,),
             user_id=None,
@@ -1449,16 +1449,6 @@ Columns:
         )
         return None if row is None else row.get('user_id')
 
-    def import_in_progress(self, user_id: str) -> bool:
-        row = self._fetch_one(
-            "SELECT EXISTS(SELECT 1 FROM app.imports WHERE user_id = %s::uuid "
-            "AND (status = 'running' OR (status = 'open' AND batches_received > 0))) "
-            "OR app.device_work_pending(%s::uuid) AS busy",
-            (user_id, user_id),
-            user_id=None,
-        )
-        return bool(row and row.get('busy'))
-
     def consume_link_token(self, token_hash: bytes, purpose: str) -> Optional[str]:
         row = self._fetch_one(
             "SELECT app.consume_link_token(%s::bytea, %s)::text AS user_id",
@@ -1474,59 +1464,6 @@ Columns:
             user_id=user_id,
         )
         return int(row['n']) if row else 0
-
-    def begin_import(self, user_id: str, source: str, file_hash: Optional[bytes], file_name: str,
-                     bytes_total: int, max_transactions: int) -> Dict[str, Optional[str]]:
-        row = self._fetch_one(
-            "SELECT out_import_id::text AS import_id, out_outcome AS outcome "
-            "FROM app.begin_import(%s::uuid, %s, %s::bytea, %s, %s, %s)",
-            (user_id, source, file_hash, file_name[:200], max(0, int(bytes_total)), int(max_transactions)),
-            user_id=user_id,
-        )
-        return row or {'import_id': None, 'outcome': 'error'}
-
-    def append_import_batch(self, import_id: str, user_id: str, seq: int, message_count: int,
-                            payload: List[Dict], rejected: int = 0) -> bool:
-        row = self._fetch_one(
-            "SELECT app.append_import_batch(%s::uuid, %s::uuid, %s, %s, %s::jsonb, %s) AS inserted",
-            (import_id, user_id, int(seq), int(message_count), json.dumps(payload, default=str),
-             max(0, int(rejected))),
-            user_id=user_id,
-        )
-        return bool(row and row.get('inserted'))
-
-    def start_import(self, import_id: str, user_id: str, messages_seen: int = 0,
-                     rejected: int = 0, duplicates: int = 0) -> None:
-        self._fetch_one(
-            "SELECT app.start_import(%s::uuid, %s::uuid, %s, %s, %s) AS ok",
-            (import_id, user_id, int(messages_seen), int(rejected), int(duplicates)),
-            user_id=user_id,
-        )
-
-    def claim_import_batches(self, limit: int) -> List[Dict]:
-        return self._fetch_all(
-            "SELECT out_id::text AS id, out_import_id::text AS import_id, out_user_id::text AS user_id, "
-            "out_seq AS seq, out_payload AS payload, out_attempts AS attempts "
-            "FROM app.claim_import_batches(%s)",
-            (max(1, min(int(limit), 20)),),
-            user_id=None,
-        )
-
-    def complete_import_batch(self, batch_id: str, user_id: str, import_id: str,
-                              inserted: int, duplicates: int) -> None:
-        self._fetch_one(
-            "SELECT app.complete_import_batch(%s::uuid, %s::uuid, %s::uuid, %s, %s) AS ok",
-            (batch_id, import_id, user_id, int(inserted), int(duplicates)),
-            user_id=user_id,
-        )
-
-    def fail_import_batch(self, batch_id: str, user_id: str, import_id: str, error: str,
-                          max_attempts: int = 3) -> None:
-        self._fetch_one(
-            "SELECT app.fail_import_batch(%s::uuid, %s::uuid, %s::uuid, %s, %s) AS ok",
-            (batch_id, import_id, user_id, str(error)[:500], int(max_attempts)),
-            user_id=user_id,
-        )
 
     def issue_device_code(self, user_id: str, code_hash: bytes, ttl: int) -> str:
         row = self._fetch_one(

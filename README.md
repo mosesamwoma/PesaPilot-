@@ -1,8 +1,8 @@
 # PesaPilot
 
-**A private, multi-user M-Pesa assistant on WhatsApp.**
+**A private, multi-user M-Pesa assistant on WhatsApp, fed automatically by an Android app.**
 
-Users load their SMS history from the SMS Backup & Restore app (and refresh it whenever they like), then chat: ask questions in plain language, get charts, summaries, budgets, forecasts and anomaly alerts, and add new transactions by pasting an M-Pesa message with their PIN. Everything runs on a server you own, with one PostgreSQL database and no third-party database.
+A user installs the PesaSync app once, links it with a code from WhatsApp, and from then on only chats on WhatsApp. The app reads M-Pesa messages on the phone and keeps the server up to date. WhatsApp does the talking: plain-language questions, charts, summaries, budgets, forecasts and alerts. Everything runs on a server you own, with one PostgreSQL database and no third-party database.
 
 > "What did I spend on food last month?" → answer + chart, straight in WhatsApp.
 
@@ -10,12 +10,13 @@ Users load their SMS history from the SMS Backup & Restore app (and refresh it w
 
 ## Features
 
+- **Nothing to upload**: the PesaSync app imports the M-Pesa inbox once and then sends every new transaction on its own. No backup files, no web upload page.
 - **Ask naturally, no AI needed**: "my last 5 spending", "how much did I send to Kelvin", "what is my balance", "compare this month with last month". Typos are forgiven.
 - **Charts as images**: more than 40 types, including pie, line, treemap, heatmap, forecast, overview, balance trend, weekday profile, day-of-month profile, category change and M-Pesa fees.
 - **Reports**: today, week, month, 90 days, all time, with a nightly 10 PM summary and optional weekly and monthly delivery.
 - **Budgets and alerts**: category budgets (weekly or monthly) with WhatsApp warnings.
 - **Insights**: financial health score, recurring payments, cash runway, anomalies, forecasts.
-- **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, one-time upload links and a format check on every file.
+- **Private by design**: row-level security per user, encrypted WhatsApp addresses, hashed PINs, hashed device keys that can only add M-Pesa messages.
 - **Works fully without AI**: questions, charts, summaries, budgets, forecasts, health score, recurring payments, cash runway and anomaly detection all run on your own server. `GROQ_API_KEY` is optional and only adds free-form wording for questions the built-in engine cannot parse.
 
 ## How it works
@@ -25,10 +26,10 @@ flowchart LR
     U[User on WhatsApp] -->|messages| B[bot<br/>Baileys, TypeScript]
     B -->|internal token| C[core<br/>FastAPI]
     C --> D[(PostgreSQL<br/>row level security)]
-    W[worker<br/>imports, summaries, alerts] --> D
+    W[worker<br/>sync, summaries, alerts] --> D
     W -->|outbox| C
     C -->|outbox claim| B
-    U -->|one time upload link| X[nginx, HTTPS]
+    P[PesaSync app<br/>on the phone] -->|HTTPS, device key| X[nginx]
     X --> A[api<br/>FastAPI]
     A --> D
 ```
@@ -37,38 +38,26 @@ flowchart LR
 | --- | --- | --- |
 | `bot` | Holds the WhatsApp session (Baileys). Forwards direct messages to `core`, sends replies, charts and scheduled messages. Never touches the database. | `9100` (health) |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. | `8001` |
-| `api` | The only public service (behind nginx). Serves the one-time upload page, dashboard and session API. | `8000` |
-| `worker` | Processes uploaded batches, queues the 22:00 daily, weekly and monthly summaries and budget alerts, purges expired data. | none |
+| `api` | The only public service (behind nginx). Serves the phone sync API, the dashboard and the session API. | `8000` |
+| `worker` | Saves the messages the phones sync, queues the 22:00 daily, weekly and monthly summaries and budget alerts, purges expired data. | none |
 | `migrate` | Creates roles and schema, seeds secrets. Also runs the `admin` tool. | none |
 | `nginx` | Runs on the host, not in Compose. Terminates TLS, limits request size and rate, adds security headers and proxies to `api`. | 80 / 443 |
 
 PostgreSQL runs on the **host**, not in Compose. The Python services connect with different, least-privilege roles.
 
-## Get your XML file
+## Getting your M-Pesa data in
 
-PesaPilot reads one kind of file: the XML backup created by **[SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore)** on Android.
+There is one normal way and one fallback. Both sit behind the user's PIN.
 
-1. Install the app from Google Play and let it read your messages.
-2. Choose **Back up now**, keep **SMS** selected and save the backup to your phone.
-3. Open the `.xml` file it created (named like `sms-20261119141547.xml`) in the upload page that the bot sends you.
+1. **The PesaSync app (normal).** The user registers on WhatsApp (invite code, consent, PIN), installs the app, sends `link`, and types the code into the app. The app imports the M-Pesa messages already in the phone, then sends each new one as it arrives. See [PesaSync](#pesasync-automatic-sync-from-the-phone).
+2. **Paste a message (fallback, and the only way on an iPhone).** The user pastes the full M-Pesa message in the chat. The bot asks for the PIN once (the unlock lasts for the session), then saves it. The PIN is never typed together with the message.
 
-Until this file is loaded, the bot answers only greetings, `help`, `upload`, `dashboard`, `pin`, `delete` and the summary toggles. Every question about money, chart, budget and manual transaction waits for the import, and the bot replies with these same steps. While an upload is still being processed it says so instead.
-
-## The data rule
-
-Your history gets into the server in three ways, all behind your PIN.
-
-1. **Upload.** The user sends `upload` on WhatsApp, enters their PIN, and receives a private single-use link valid for 15 minutes. They upload the XML made by the [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore) app. It is the only source accepted: the server checks the file header and rejects XML from any other app or tool. A rejected file does not use up the link.
-2. **Paste.** For one or a few new payments, the user pastes the full M-Pesa message in the chat. The bot asks for the PIN once (the unlock lasts for the session), then saves it. The PIN is never typed together with the message.
-
-3. **PesaSync app.** An Android app reads new M-Pesa messages as they arrive and sends them automatically. The user links it once with a code from WhatsApp. See [PesaSync](#pesasync-automatic-sync-from-the-phone).
-
-Uploads can be repeated whenever the user likes, for example once a week. Every transaction has its M-Pesa code, and a code that is already stored is skipped, so a newer backup only adds what is new. The exact same file cannot be imported twice.
+Until the first messages arrive, the bot answers only greetings, `help`, `link`, `devices`, `dashboard`, `pin`, `delete` and the summary toggles. Every question about money waits, and the bot replies with the three setup steps. Messages that are still being sent are reported as "your phone is still sending".
 
 - A wrong PIN saves nothing. Five wrong PINs lock the account for 15 minutes; each further failure doubles the lock, up to 24 hours. A correct PIN is also refused during a lock, so locks can't be used to test guesses.
 - Only the PIN prompt unlocks the session, for 15 minutes. The old `PIN-message` form does not unlock other commands, and its reply reminds the user to delete the message because it contains the PIN.
-- A failed or empty upload changes nothing, and a file that is rejected for its format keeps the link usable until it expires.
-- Duplicates are ignored by M-Pesa transaction ID, so nothing is counted twice.
+- Every transaction has its M-Pesa code, and a code that is already stored is skipped, so nothing is counted twice, however often a phone resends.
+- The old SMS Backup & Restore XML upload and its web page were removed. Existing data stays.
 
 ---
 
@@ -99,7 +88,7 @@ PesaSync is a small Android app (its source is a separate project, `PesaSync`) t
 | `GET /v1/device/status` | Last sync time and counters | Device key |
 | `DELETE /v1/device` | Unlink from the phone | Device key |
 
-Messages are parsed on the server with the same parser as uploads. The API only queues them; the worker saves them through the same path as an upload, so the API role still cannot write transactions. A message counts only when its sender is `MPESA`.
+Messages are parsed on the server, so the app stays small and a parser fix reaches everyone at once. The API only queues them; the worker saves them, so the API role still cannot write transactions. A message counts only when its sender is `MPESA`.
 
 **Limits**
 
@@ -232,7 +221,7 @@ The first build installs pandas, Prophet, scikit-learn and the rest, so on one v
 docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Wanjiku"
 ```
 
-Share the printed code (shown once, stored only as a hash). The person messages the bot, sends the code, accepts consent, chooses a PIN, then sends `upload`.
+Share the printed code (shown once, stored only as a hash). The person messages the bot, sends the code, accepts consent, chooses a PIN, then installs PesaSync and sends `link`.
 
 The bootstrap `PP_JOIN_CODE` from `.env` admits `PP_JOIN_CODE_MAX_USES` people (default 1).
 
@@ -261,6 +250,8 @@ git remote set-url origin git@github-pesapilot:mosesamwoma/PesaPilot-.git
 ```
 
 ### 5. Update
+
+The schema upgrade is automatic. The version that retired uploads also removes the old import functions from the database and closes any import that was still open. Existing transactions are untouched.
 
 ```bash
 git pull
@@ -382,10 +373,10 @@ docker compose up -d && docker compose logs -f bot
 | Data | Kept |
 | --- | --- |
 | Raw SMS text | Discarded as soon as each batch is processed; only parsed fields are stored |
-| Upload links, sessions | Minutes to hours; sessions last 6 hours at most |
+| Link codes, sessions | Minutes to hours; sessions last 6 hours at most |
 | Pending registrations | 7 days |
 | Audit log | 90 days |
-| Finished import records | 30 days |
+| Finished sync batches | 7 days |
 | Accounts with no activity | 365 days, then deleted |
 
 Users can export or delete everything themselves at any time.
@@ -470,9 +461,9 @@ venv/bin/python scripts/admin.py users
 venv/bin/python scripts/admin.py join-code --uses 1 --days 7 --label local
 ```
 
-Send the invite code to the bot from WhatsApp, finish registration, then send `upload`. The link it returns opens the one-time upload page (`/u/...`).
+Send the invite code to the bot from WhatsApp, finish registration, then send `link` and type the code into the PesaSync app.
 
-`--no-access-log` matters: upload and dashboard links carry their token in the URL, and access logs would record it.
+`--no-access-log` matters: dashboard links carry their token in the URL, and access logs would record it.
 
 > Locally, core uses `8001` so it doesn't clash with the public API. In Compose, core listens on `8000` inside its own private network.
 
@@ -485,7 +476,6 @@ Everything is typed in WhatsApp. Anything that isn't a command is treated as a q
 | Send | Result |
 | --- | --- |
 | an invite code | Starts registration. No account exists until a valid code is used. |
-| `upload` | One-time upload link (asks for PIN). Use it as often as you like; stored transactions are skipped. |
 | `link`, `devices`, `unlink` | Connect, list or remove PesaSync phones. See the PesaSync section. |
 | *(paste an M-Pesa message)* | Saves it after the PIN unlock. Several messages pasted together are saved together. `1234-<message>` still works. |
 | `today` | Today's money in and out. |
@@ -525,9 +515,11 @@ Periods understood include `today`, `yesterday`, `this week`, `last month`, `las
 
 When `GROQ_API_KEY` is set, the same engine answers first and only the leftover free-form questions go to the AI. Only the question text and computed aggregates are sent, **never raw messages**. Each user has a daily allowance (`PP_LLM_DAILY_LIMIT`). `**bold**` in replies is converted to WhatsApp's `*bold*`.
 
-PIN prompts remain for upload, dashboard, charts, forecasts, AI questions, PIN change and deletion.
+PIN prompts remain for linking a phone, dashboard, charts, forecasts, AI questions, PIN change and deletion.
 
 ## Local dashboard
+
+This is a development tool for looking at an SMS export on your own machine. Production users never use it: their data arrives through the PesaSync app.
 
 A Streamlit dashboard (charts, forecasts, budgets, anomalies) for the **operator's own machine only**. It has no data entry. Never run it on the server or in Docker.
 
@@ -568,7 +560,7 @@ All values live in `.env` (see `.env.example`).
 | `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
 | `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
 | `PP_DEVICE_DAILY_MESSAGES` | `20000` | Messages one PesaSync phone may send per 24 hours. |
-| `PP_UPLOAD_MAX_BYTES` | `26214400` (25 MB) | Also raise `client_max_body_size` in nginx if you change it. |
+| `PP_APP_DOWNLOAD_URL` | empty | Where new users download PesaSync. Shown in the welcome message. |
 | `PP_LLM_DAILY_LIMIT` | `20` | Questions per user per day. `0` = no application cap. |
 | `PP_AI_PER_MIN` | `20` | AI questions per user per minute. `0` = unlimited. |
 | `PP_INBOUND_PER_MIN` | `20` | Messages per user per minute at core. `0` = unlimited. |
@@ -615,7 +607,7 @@ Any single layer can fail, so each one limits what the next has to trust.
 **Data isolation**
 - PostgreSQL row-level security isolates every user. `pp_api`, `pp_worker` and `pp_query` are not owners and cannot bypass it; objects belong to a separate non-login `pp_owner` role.
 - A row is visible only when the session carries a user id signed with `PP_CONTEXT_KEY`. A forged or unsigned id sees nothing.
-- Sensitive operations (registration, PIN attempts, imports, tokens, sessions, deletion) are `SECURITY DEFINER` functions with a pinned `search_path`. The public API can't read PIN hashes or WhatsApp addresses, write transactions, or touch import state directly.
+- Sensitive operations (registration, PIN attempts, device links, tokens, sessions, deletion) are `SECURITY DEFINER` functions with a pinned `search_path`. The public API can't read PIN hashes or WhatsApp addresses, write transactions, or touch import state directly.
 - Free-form questions become SQL via the model, then pass a pattern-based allow list, run read-only with a timeout as a role that can read only two tables, under RLS. Writes, functions, system catalogs and multiple statements are rejected.
 
 **Phones**
@@ -623,8 +615,8 @@ Any single layer can fail, so each one limits what the next has to trust.
 
 **Network and web**
 - Only nginx publishes public ports; `api` listens on `127.0.0.1`. `core` and `worker` are off the edge network and publish nothing; `/internal/*` is blocked at the edge.
-- Request bodies are capped (1 MB; 25 MB on the upload route), hosts allow-listed, rate limits apply per user and per IP, and responses carry CSP, HSTS, frame, referrer and MIME protections.
-- Upload links are single-use, expire in 15 minutes and are stored only as hashes. Uploaded XML is parsed without entity resolution or network access.
+- Request bodies are capped (1 MB), hosts allow-listed, rate limits apply per user and per IP, and responses carry CSP, HSTS, frame, referrer and MIME protections.
+- Dashboard links are single-use, short-lived and stored only as hashes. There is no file upload anywhere, so there is no file parser to attack.
 - Keep `5432`, `8001` and `9100` private.
 
 **Containers and secrets**
@@ -635,18 +627,20 @@ Any single layer can fail, so each one limits what the next has to trust.
 
 ## Verification
 
-Tested against `sms-20261119141547.xml` (5,573 messages) on PostgreSQL 16.15:
+Tested end to end on PostgreSQL 16 with a real SMS export (5,573 messages, 3,565 of them from `MPESA`), on both a fresh install and an upgrade of an older database. The phone path sent the whole export plus the newest messages in today's format:
 
-| Result | Expected |
+| Result | Value |
 | --- | --- |
-| M-Pesa messages recognised | 3,527 |
-| Transactions stored | 3,292 |
-| Non-transactions skipped (balance enquiries, Fuliza notices…) | 229 |
-| In-file duplicates merged | 6 |
+| Messages sent by the phone | 3,570 |
+| Transactions stored | 3,297 (3,292 from the export, 5 new) |
+| Skipped (balance checks, failures, notices, repeated copies) | 273 |
+| Total value of the 3,292 historical transactions | KES 497,619.95 |
+| Difference from an independent parse of the same export | none: counts, totals and fees match for every transaction type |
+| Sending everything again | 0 new rows |
 
-Afterwards `pp-admin users` should show `imported yes` and the stored count for that user.
+Messages in the current format, with double spaces in names, a missing space after a full stop, and the "Amount you can transact" and short-link tail, parse correctly for payments, sent money, received money, withdrawals, airtime, paybill, M-Shwari and Pochi. Fuliza notices, statements, failures and balance checks are skipped on purpose.
 
-Also passing end to end: registration, consent, PIN setup, lockout and escalation, repeatable uploads that skip stored transactions, pasted-message entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
+Also passing end to end: registration, consent, PIN setup, lockout and escalation, phone sync that skips stored transactions, pasted-message entry, duplicates, weekly/monthly summaries via the outbox, budgets, charts, export and deletion; cross-user isolation, forged-context rejection, role privileges, SQL guard, 40 concurrent queries on a 10-connection pool, and 8 concurrent uploads (exactly one wins); all eight dashboard pages; TypeScript compiles; Python passes `ruff`.
 
 **Not covered:** a live WhatsApp session, a real Docker build and certbot certificate issuance, PostgreSQL versions other than 16, and live Groq calls.
 
@@ -662,7 +656,6 @@ Also passing end to end: registration, consent, PIN setup, lockout and escalatio
 | Bot `/healthz` fails (bare metal) | WhatsApp isn't linked yet. |
 | Requests rejected with a host error | `PP_ALLOWED_HOSTS` doesn't include the host you're using. |
 | HTTPS certificate not issued | The domain must resolve to the server, with ports 80 and 443 open, before running certbot. |
-| Large uploads fail | Raise both `PP_UPLOAD_MAX_BYTES` and nginx `client_max_body_size`. |
 | `psql` fails on `pesapilot-_db` | Quote the name: `psql "dbname=pesapilot-_db"`. |
 | Users unrecognised after editing `.env` | A key or token was rotated. Restore the originals. |
 | No AI wording in replies | `GROQ_API_KEY` unset, or the user hit `PP_LLM_DAILY_LIMIT`. |
