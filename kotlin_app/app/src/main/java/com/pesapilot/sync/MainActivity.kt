@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         render()
+        catchUp()
         handler.postDelayed(refresh, 3000)
     }
 
@@ -79,6 +80,27 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
+    }
+
+    private fun catchUp() {
+        if (!settings.isLinked() || !hasSmsPermission()) return
+        val appContext = applicationContext
+        Scheduler.schedulePeriodic(appContext)
+        background.execute {
+            InboxScanner.scan(appContext)
+            Scheduler.syncSoon(appContext)
+        }
+    }
+
+    private fun openWhatsApp() {
+        val number = BuildConfig.WHATSAPP_NUMBER
+        if (number.isEmpty()) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number?text=link")))
+        } catch (e: ActivityNotFoundException) {
+            message = "WhatsApp is not installed on this phone."
+            render()
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -166,12 +188,22 @@ class MainActivity : AppCompatActivity() {
         if (notice != null) root.addView(label(notice, 15f, color(R.color.bad)))
         root.addView(
             label(
+                "New here? Ask the administrator for an invite code and send it to PesaPilot on WhatsApp first.",
+                14f,
+                color(R.color.muted)
+            )
+        )
+        root.addView(
+            label(
                 "1. On WhatsApp, send \"link\" to PesaPilot and enter your PIN.\n" +
                     "2. Type the code you receive here.",
                 16f,
                 null
             )
         )
+        if (BuildConfig.WHATSAPP_NUMBER.isNotEmpty()) {
+            root.addView(action("Open WhatsApp and ask for my code") { openWhatsApp() })
+        }
         val input = EditText(this)
         input.hint = "XXXX-XXXX-XX"
         input.inputType = InputType.TYPE_CLASS_TEXT or

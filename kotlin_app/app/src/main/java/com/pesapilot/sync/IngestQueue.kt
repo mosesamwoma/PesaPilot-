@@ -10,6 +10,7 @@ object IngestQueue {
         for (message in messages) {
             if (!MpesaFilter.isMpesaSender(message.address)) continue
             val code = MpesaFilter.extractCode(message.body) ?: continue
+            if (store.has(code)) continue
             val encrypted = vault.encrypt(message.body.toByteArray(Charsets.UTF_8))
             if (store.insertIfNew(code, encrypted, message.timestampMs)) added++
         }

@@ -4,6 +4,7 @@ plugins {
 }
 
 val serverUrl: String = (project.findProperty("pesapilotUrl") as String?) ?: "https://pesapilot.duckdns.org"
+val whatsappNumber: String = ((project.findProperty("pesapilotWhatsapp") as String?) ?: "").filter { it.isDigit() }
 
 android {
     namespace = "com.pesapilot.sync"
@@ -13,9 +14,10 @@ android {
         applicationId = "com.pesapilot.sync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.trimEnd('/')}\"")
+        buildConfigField("String", "WHATSAPP_NUMBER", "\"$whatsappNumber\"")
     }
 
     buildTypes {

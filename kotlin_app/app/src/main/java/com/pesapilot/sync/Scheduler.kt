@@ -28,12 +28,12 @@ object Scheduler {
     }
 
     fun schedulePeriodic(context: Context) {
-        val request = PeriodicWorkRequest.Builder(CatchUpWorker::class.java, 12, TimeUnit.HOURS)
+        val request = PeriodicWorkRequest.Builder(CatchUpWorker::class.java, 6, TimeUnit.HOURS)
             .setConstraints(network())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniquePeriodicWork(CATCH_UP_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+            .enqueueUniquePeriodicWork(CATCH_UP_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     fun cancelAll(context: Context) {

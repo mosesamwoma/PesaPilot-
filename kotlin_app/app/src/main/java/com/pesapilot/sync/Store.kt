@@ -34,6 +34,15 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
         return writableDatabase.insertWithOnConflict("msgs", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
+    fun has(code: String): Boolean {
+        val cursor = readableDatabase.rawQuery("SELECT 1 FROM msgs WHERE code = ? LIMIT 1", arrayOf(code))
+        try {
+            return cursor.moveToFirst()
+        } finally {
+            cursor.close()
+        }
+    }
+
     fun pending(limit: Int): List<StoredMessage> {
         val result = ArrayList<StoredMessage>()
         val cursor = readableDatabase.rawQuery(

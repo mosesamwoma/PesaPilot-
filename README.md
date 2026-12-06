@@ -302,7 +302,7 @@ Checked against a real phone export of 3,683 M-Pesa messages:
 | Users unrecognised after editing `.env` | A key or token changed; restore the originals |
 # PesaSync
 
-PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the phone, keeps an encrypted local copy, and sends every new transaction to your PesaPilot server. The user links the phone once, using a code from WhatsApp, and after that only chats on WhatsApp. It replaces SMS Backup & Restore and the paste step.
+PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the phone, keeps an encrypted local copy, and sends every new transaction to your PesaPilot server. The user links the phone once, using a code from WhatsApp, and after that only chats on WhatsApp. It replaces SMS Backup & Restore, the web upload page and the paste step.
 
 - Only messages whose sender is `MPESA` are ever stored or sent. Every other message stays untouched.
 - The old inbox is imported once at link time. After that, each new message is sent within seconds.
@@ -326,13 +326,14 @@ PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the
 ## Build
 
 1. Open the `kotlin_app` folder in Android Studio and let Gradle sync.
-2. Set your server address. Add this line to `gradle.properties` in the project folder (or to `~/.gradle/gradle.properties`):
+2. Set your server address, and optionally the WhatsApp number of the bot. Add these lines to `gradle.properties` in the project folder (or to `~/.gradle/gradle.properties`):
 
    ```
    pesapilotUrl=https://pesapilot.duckdns.org
+   pesapilotWhatsapp=254700000000
    ```
 
-   Without it the app uses `https://pesapilot.duckdns.org`. The address must be HTTPS. Plain HTTP is blocked.
+   Without `pesapilotUrl` the app uses `https://pesapilot.duckdns.org`. The address must be HTTPS. With `pesapilotWhatsapp` (digits only, country code first, no plus sign) the link screen shows an **Open WhatsApp and ask for my code** button that opens the bot's chat with `link` already typed.
 3. Connect a phone with USB debugging on, choose **Run**, and the app installs.
 
 ### A release APK for other people
@@ -350,6 +351,8 @@ PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the
 
 ## Link the phone
 
+A new user first sends the invite code to PesaPilot on WhatsApp, accepts the consent text and chooses a PIN. Then:
+
 1. On WhatsApp send `link` to PesaPilot and enter your PIN. You receive a code like `K7QD-4MXP-9T`. It works once and lasts 10 minutes.
 2. In PesaSync type the code and tap **Link this phone**.
 3. The app imports your M-Pesa messages and shows how many are waiting and how many were sent. Send `devices` on WhatsApp to see the phone listed.
@@ -363,7 +366,7 @@ To remove a phone, tap **Unlink this phone** in the app, or send `unlink` on Wha
 | Receiver | `SmsReceiver.kt` | Gets each incoming SMS, keeps only M-Pesa messages |
 | Filter | `MpesaFilter.kt` | Accepts the sender `MPESA` or `M-PESA` and a message that starts with a 10 character M-Pesa code |
 | Local store | `Store.kt`, `Vault.kt` | SQLite queue keyed by M-Pesa code. Every message body is encrypted with a key held in the Android Keystore |
-| Inbox scanner | `InboxScanner.kt` | Reads the old M-Pesa messages once at link time and again every 12 hours as a safety net |
+| Inbox scanner | `InboxScanner.kt` | Reads the old M-Pesa messages at link time, every time the app is opened, and every 6 hours as a safety net. Messages already stored are skipped without being read again |
 | Sync engine | `SyncEngine.kt` | Sends up to 100 messages per request, oldest first, and marks them sent |
 | Scheduling | `Scheduler.kt`, `Workers.kt` | WorkManager jobs with network constraints and exponential backoff |
 | Server calls | `ApiClient.kt`, `JsonOut.kt`, `ResponseParse.kt` | HTTPS requests with the device key |
