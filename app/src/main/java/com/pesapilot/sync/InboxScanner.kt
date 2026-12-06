@@ -31,6 +31,7 @@ object InboxScanner {
                 val date = cursor.getLong(2)
                 if (!MpesaFilter.isMpesaSender(address)) continue
                 val code = MpesaFilter.extractCode(body) ?: continue
+                if (store.has(code)) continue
                 val encrypted = vault.encrypt(body.toByteArray(Charsets.UTF_8))
                 if (store.insertIfNew(code, encrypted, date)) added++
             }

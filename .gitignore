@@ -1,5 +1,12 @@
-local.properties
+*.iml
 .gradle/
-build/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
 /captures/
 .externalNativeBuild/
+.cxx/
+*.jks
+*.keystore
