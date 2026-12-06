@@ -25,7 +25,7 @@ from app.api.deps import (
 )
 from app.config import database, env_int, public_base_url
 from app.ingest import parse_device_batch
-from src.crypto import hash_device_code, hash_token, normalize_device_code
+from src.crypto import hash_device_code, hash_token, hmac_key, normalize_device_code
 from src.security import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,9 @@ class DeviceBatchRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     public_base_url()
+    # Linking a phone hashes the code with PP_HMAC_KEY; refuse to start without
+    # it instead of answering every link attempt with a 500.
+    hmac_key()
     database('pp_api')
     yield
 
