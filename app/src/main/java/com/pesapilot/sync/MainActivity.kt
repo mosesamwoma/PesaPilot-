@@ -95,8 +95,16 @@ class MainActivity : AppCompatActivity() {
     private fun openWhatsApp() {
         val number = BuildConfig.WHATSAPP_NUMBER
         if (number.isEmpty()) return
+        val uri = Uri.parse("https://wa.me/$number?text=link")
+        val official = Intent(Intent.ACTION_VIEW, uri)
+        official.setPackage("com.whatsapp")
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number?text=link")))
+            startActivity(official)
+            return
+        } catch (e: ActivityNotFoundException) {
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (e: ActivityNotFoundException) {
             message = "WhatsApp is not installed on this phone."
             render()
