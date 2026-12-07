@@ -4,8 +4,9 @@ import hmac
 import threading
 import time
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
+if _PROJECT_ROOT in sys.path:
+    sys.path.remove(_PROJECT_ROOT)
+sys.path.insert(0, _PROJECT_ROOT)
 import datetime as dt
 import html
 import re
@@ -129,12 +130,9 @@ def period_label(days: Optional[int]) -> str:
 def get_analyzer() -> MpesaAnalyzer:
     xml_path = os.getenv('DASHBOARD_XML', '').strip()
     if xml_path:
-        from app.ingest import parse_xml_batches
         from src.database import LocalFileDB
 
-        with open(xml_path, 'rb') as handle:
-            batches, _seen, _rejected, _duplicates = parse_xml_batches(handle, 1_000_000)
-        rows = [row for batch in batches for row in batch]
+        rows = MpesaParser().parse_xml_to_csv(xml_path).to_dict(orient='records')
         return MpesaAnalyzer(db=LocalFileDB(rows))
     user_id = os.getenv('DASHBOARD_USER_ID', '').strip()
     if user_id:
