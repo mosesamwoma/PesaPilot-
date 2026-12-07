@@ -7,23 +7,43 @@ PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the
 - Nothing is lost offline. Messages wait in a local queue and are sent when the phone is online again.
 - Nothing is stored twice. The server skips M-Pesa codes it already has, so relinking or a second phone is safe.
 
+## Get the source
+
+Clone the GitHub repository:
+
+```sh
+git clone https://github.com/mosesamwoma/PesaSync.git
+cd PesaSync
+```
+
 ## Status and honest limits
 
 - The app is a single screen with no extra libraries beyond AndroidX core, AppCompat and WorkManager.
 - The pure logic (sender filter, M-Pesa code extraction, link code handling, JSON building, response parsing, multi-part message merging) was compiled with the Kotlin compiler and checked. The JSON it produces was verified to parse correctly, and the server side was tested end to end with a real SMS export.
-- The Android-specific files (screen, SMS receiver, SQLite store, Keystore vault, WorkManager jobs) were type-checked against stand-in Android declarations, but they have **not** been built with the Android toolchain or run on a phone. Expect to run one real build and a device test before you hand the APK to anyone.
-- The Gradle wrapper script and jar are not included. Android Studio creates them when it syncs the project.
-- Android Studio may offer to upgrade the Android Gradle plugin or Gradle. Accepting is fine.
+- The Android app can be built from the command line with the included Gradle wrapper; Android Studio is optional.
+- A successful build does not replace testing SMS permissions and background delivery on a real phone.
 
 ## Requirements
 
-- Android Studio (current stable release) with JDK 17.
+- JDK 17.
+- Android SDK command-line tools, Android SDK Platform 35, and Android SDK Build-Tools 35.0.0.
 - An Android phone, version 8.0 (API 26) or newer.
 - A PesaPilot server with this release deployed, reachable over HTTPS.
 
-## Build
+## Build from the terminal
 
-1. Open the `PesaSync` folder in Android Studio and let Gradle sync.
+1. Install JDK 17 and Android SDK command-line tools. With the command-line tools installed, install the required SDK packages:
+
+   ```sh
+   sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+   ```
+
+   Set `ANDROID_HOME` to your Android SDK folder, or set `sdk.dir` in the ignored `local.properties` file. For example:
+
+   ```properties
+   sdk.dir=/path/to/Android/Sdk
+   ```
+
 2. Set your server address, and optionally the WhatsApp number of the bot. Add these lines to `gradle.properties` in the project folder (or to `~/.gradle/gradle.properties`):
 
    ```
@@ -32,14 +52,23 @@ PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the
    ```
 
    Without `pesapilotUrl` the app uses `https://pesapilot.duckdns.org`. The address must be HTTPS. With `pesapilotWhatsapp` (digits only, country code first, no plus sign) the link screen shows an **Open WhatsApp and ask for my code** button that opens the bot's chat with `link` already typed.
-3. Connect a phone with USB debugging on, choose **Run**, and the app installs.
+3. Build the debug APK from the project folder:
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+To install it on a USB-connected phone with USB debugging enabled:
+
+```sh
+./gradlew :app:installDebug
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. For a release variant, run `./gradlew :app:assembleRelease`; this creates an unsigned APK at `app/build/outputs/apk/release/app-release-unsigned.apk`. Do not distribute the unsigned APK. A release build must be signed with your own keystore before sharing.
 
 ### A release APK for other people
 
-1. In Android Studio choose **Build, Generate Signed App Bundle or APK**, then **APK**.
-2. Create a new keystore and **keep it safe**. You need the same keystore for every future update, or phones will refuse to update the app.
-3. Choose the `release` build type and finish. Android Studio shows where the signed `app-release.apk` is.
-4. Send the APK to your users. Never commit the keystore or its passwords.
+Create a keystore and keep it safe. The same keystore is required for every future update, or phones will refuse to update the app. Never commit the keystore or its passwords. Sign the release APK with Android SDK Build Tools `apksigner` before distributing it.
 
 ## Install on a phone
 

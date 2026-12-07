@@ -1,0 +1,30 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PesaSync: Build debug APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/gradlew",
+      "args": [":app:assembleDebug"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "PesaSync: Build release APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/gradlew",
+      "args": [":app:assembleRelease"],
+      "problemMatcher": []
+    },
+    {
+      "label": "PesaSync: Install debug APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/gradlew",
+      "args": [":app:installDebug"],
+      "problemMatcher": []
+    }
+  ]
+}
