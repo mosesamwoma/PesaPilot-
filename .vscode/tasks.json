@@ -1,0 +1,39 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PesaSync: Build debug APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/kotlin_app/gradlew",
+      "args": [":app:assembleDebug"],
+      "options": {
+        "cwd": "${workspaceFolder}/kotlin_app"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "PesaSync: Build release APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/kotlin_app/gradlew",
+      "args": [":app:assembleRelease"],
+      "options": {
+        "cwd": "${workspaceFolder}/kotlin_app"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "PesaSync: Install debug APK",
+      "type": "shell",
+      "command": "${workspaceFolder}/kotlin_app/gradlew",
+      "args": [":app:installDebug"],
+      "options": {
+        "cwd": "${workspaceFolder}/kotlin_app"
+      },
+      "problemMatcher": []
+    }
+  ]
+}
