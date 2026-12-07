@@ -1,8 +1,18 @@
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 *.xml
 *.csv
+*.db
+*.sqlite
+*.sqlite3
+*.backup
+*.bak
+*.pem
+*.key
+*.p12
+*.pfx
 data/*
 !data/raw/
 !data/processed/
@@ -11,6 +21,7 @@ data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 sessions/
+logs/
 baileys*/
 node_modules/
 dist/
@@ -21,7 +32,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
-venv/
+venv/*
 .coverage
 htmlcov/
 *.egg-info/
