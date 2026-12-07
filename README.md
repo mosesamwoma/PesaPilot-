@@ -218,7 +218,7 @@ The first build installs pandas, Prophet, scikit-learn and the rest, so on one v
 ### 4. Invite people
 
 ```bash
-docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Wanjiku"
+docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Moses"
 ```
 
 Share the printed code (shown once, stored only as a hash). The person messages the bot, sends the code, accepts consent, chooses a PIN, then installs PesaSync and sends `link`.
