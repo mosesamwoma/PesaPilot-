@@ -201,6 +201,19 @@ The `api` container publishes on `127.0.0.1:8000` only. Leave `FORWARDED_ALLOW_I
 
 The shipped `nginx.conf` is HTTP-only for initial setup. For an existing Certbot-managed site, do not overwrite its active config with this file; merge the location rules while preserving its HTTPS server block and certificate directives.
 
+For the existing production site that proxies to `127.0.0.1:8010`, apply the rate-limit change to its active PesaPilot file without replacing its TLS configuration. Run these once after pulling:
+
+```bash
+sudo cp -a /etc/nginx/sites-available/pesapilot /etc/nginx/sites-available/pesapilot.before-rate-limit-fix
+sudo sed -i 's/limit_req zone=pesapilot burst=30 nodelay;/limit_req zone=pesapilot burst=30;/' /etc/nginx/sites-available/pesapilot
+sudo sed -i '/limit_req zone=pesapilot burst=30;/a\        limit_req_status 429;' /etc/nginx/sites-available/pesapilot
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+This keeps the site's existing HTTPS certificate and `127.0.0.1:8010` proxy settings.
+
+For a new HTTP-only install, use the shipped config:
+
 ```bash
 sudo cp nginx.conf /etc/nginx/sites-available/pesapilot
 sudo ln -s /etc/nginx/sites-available/pesapilot /etc/nginx/sites-enabled/
