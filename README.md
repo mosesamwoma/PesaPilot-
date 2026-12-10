@@ -302,59 +302,66 @@ Checked against a real phone export of 3,683 M-Pesa messages:
 | Users unrecognised after editing `.env` | A key or token changed; restore the originals |
 # PesaSync
 
-PesaSync is the Android companion for PesaPilot. It reads M-Pesa messages on the phone, keeps an encrypted local copy, and sends every new transaction to your PesaPilot server. The user links the phone once, using a code from WhatsApp, and after that only chats on WhatsApp. It replaces SMS Backup & Restore, the web upload page and the paste step.
+PesaSync is the Android app for PesaPilot. It does two jobs, and the first needs no server at all:
 
-- Only messages whose sender is `MPESA` are ever stored or sent. Every other message stays untouched.
-- The old inbox is imported once at link time. After that, each new message is sent within seconds.
-- Nothing is lost offline. Messages wait in a local queue and are sent when the phone is online again.
-- Nothing is stored twice. The server skips M-Pesa codes it already has, so relinking or a second phone is safe.
+1. **Export your M-Pesa messages to a CSV file** for the PesaPilot dashboard on your computer. This replaces SMS Backup & Restore.
+2. **Optionally send every new M-Pesa transaction to your PesaPilot server** so you can chat about your money on WhatsApp.
 
-## Get the source
+Only messages from `MPESA` are ever read. Every other message stays untouched.
 
-Clone the GitHub repository:
+## Export your messages
+
+1. Open PesaSync and tap **Allow SMS access**.
+2. Tap **Export all M-Pesa messages (CSV)**, pick a place such as Downloads, and save.
+3. Copy the file into the `data/raw` folder of PesaPilot on your computer.
+4. Later, tap **Export only new messages since last export** and copy that file too. Overlap between files is harmless because the dashboard counts each transaction once.
+
+The file has one row per message: `code, received_at_ms, received_at, sender, body`, oldest first, UTF-8. Exporting never touches the network. The app does not need to be linked to do this.
+
+## Automatic sync to WhatsApp (optional)
+
+A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN). Then:
+
+1. Send `link` on WhatsApp and enter your PIN. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
+2. Type it into PesaSync and tap **Link this phone**.
+3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp.
+
+### Why syncing no longer needs a tap
+
+- **Sent the moment a message arrives.** The SMS receiver stores the message and tries to send it straight away, while the phone is awake because of the SMS. If that cannot finish, a background job takes over.
+- **No jobs stuck behind each other.** A queued sync replaces the one before it, because every run sends everything that is waiting. Earlier versions appended jobs, so a failed attempt waiting on a long retry delay could hold newer messages back.
+- **A 15 minute safety net.** Every 15 minutes (the shortest Android allows) the app looks at the inbox for anything it missed and sends it. After the first pass this only looks at the last few days, so it costs almost nothing.
+- **Restart proof.** After a reboot or an app update the schedule starts again by itself.
+- **"Congratulations!" receipts are included.** Messages that begin with `Congratulations!` before the code were previously not recognised and never synced.
+- **One run at a time.** Concurrent runs wait for each other instead of sending the same batch twice.
+
+### Keeping it running
+
+Some phones stop background apps aggressively, especially Tecno, Infinix, itel, Xiaomi, Oppo, Vivo and Huawei. The **Keep it running** section of the app has buttons for the two settings that matter:
+
+- **Allow background running** asks Android to exempt PesaSync from battery optimisation.
+- **Auto-start settings** opens the phone's Auto-start or Protected apps list when the brand has one. Switch PesaSync on there.
+
+Do not use **Force stop**: Android then ignores the app until you open it again.
+
+## Build
+
+You need JDK 17, the Android SDK command-line tools with platform 35 and build-tools 35.0.0, and a phone running Android 8.0 or newer.
 
 ```sh
-git clone https://github.com/mosesamwoma/PesaSync.git
-cd PesaSync
+git clone https://github.com/mosesamwoma/PesaPilot-.git
+cd PesaPilot-
+sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 ```
 
-## Status and honest limits
+Point Gradle at the SDK with `ANDROID_HOME` or `sdk.dir=/path/to/Android/Sdk` in `local.properties`. For the optional server sync, set these in `gradle.properties`:
 
-- The app is a single screen with no extra libraries beyond AndroidX core, AppCompat and WorkManager.
-- The pure logic (sender filter, M-Pesa code extraction, link code handling, JSON building, response parsing, multi-part message merging) was compiled with the Kotlin compiler and checked. The JSON it produces was verified to parse correctly, and the server side was tested end to end with a real SMS export.
-- The Android app can be built from the command line with the included Gradle wrapper; Android Studio is optional.
-- A successful build does not replace testing SMS permissions and background delivery on a real phone.
+```
+pesapilotUrl=https://your-domain
+pesapilotWhatsapp=254700000000
+```
 
-## Requirements
-
-- JDK 17.
-- Android SDK command-line tools, Android SDK Platform 35, and Android SDK Build-Tools 35.0.0.
-- An Android phone, version 8.0 (API 26) or newer.
-- A PesaPilot server with this release deployed, reachable over HTTPS.
-
-## Build from the terminal
-
-1. Install JDK 17 and Android SDK command-line tools. With the command-line tools installed, install the required SDK packages:
-
-   ```sh
-   sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-   ```
-
-   Set `ANDROID_HOME` to your Android SDK folder, or set `sdk.dir` in the ignored `local.properties` file. For example:
-
-   ```properties
-   sdk.dir=/path/to/Android/Sdk
-   ```
-
-2. Set your server address, and optionally the WhatsApp number of the bot. Add these lines to `gradle.properties` in the project folder (or to `~/.gradle/gradle.properties`):
-
-   ```
-   pesapilotUrl=https://pesapilot.duckdns.org
-   pesapilotWhatsapp=254700000000
-   ```
-
-   Without `pesapilotUrl` the app uses `https://pesapilot.duckdns.org`. The address must be HTTPS. With `pesapilotWhatsapp` (digits only, country code first, no plus sign) the link screen shows an **Open WhatsApp and ask for my code** button that opens the bot's chat with `link` already typed.
-3. Build the debug APK from the project folder:
+The address must be HTTPS. With the WhatsApp number (digits only, no plus) the link screen shows a button that opens the chat with `link` typed. CSV export works whatever you put here.
 
 ```sh
 cd kotlin_app
@@ -364,6 +371,7 @@ cd kotlin_app
 To install it on a USB-connected phone with USB debugging enabled:
 
 ```sh
+cd kotlin_app
 ./gradlew :app:installDebug
 ```
 
@@ -375,65 +383,49 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 
 ## Install on a phone
 
-1. Open the APK. Allow installing from this source when the phone asks.
+1. Open the APK and allow installing from this source.
 2. Open PesaSync and tap **Allow SMS access**.
-3. On Android 13 and newer, an app installed from a file can be blocked from SMS access. If the permission cannot be allowed, open **Settings, Apps, PesaSync**, tap the three dots at the top right, choose **Allow restricted settings**, and try again.
+3. On Android 13 and newer, an app installed from a file can be blocked from SMS access. Open **Settings, Apps, PesaSync**, tap the three dots, choose **Allow restricted settings**, and try again.
+4. Open the app once after installing or updating. Android does not deliver messages to an app that has never been opened.
 
-## Link the phone
+## How sync behaves
 
-A new user first sends the invite code to PesaPilot on WhatsApp, accepts the consent text and chooses a PIN. Then:
-
-1. On WhatsApp send `link` to PesaPilot and enter your PIN. You receive a code like `K7QD-4MXP-9T`. It works once and lasts 10 minutes.
-2. In PesaSync type the code and tap **Link this phone**.
-3. The app imports your M-Pesa messages and shows how many are waiting and how many were sent. Send `devices` on WhatsApp to see the phone listed.
-
-To remove a phone, tap **Unlink this phone** in the app, or send `unlink` on WhatsApp.
-
-## How it works
-
-| Part | File | Job |
-| --- | --- | --- |
-| Receiver | `SmsReceiver.kt` | Gets each incoming SMS, keeps only M-Pesa messages |
-| Filter | `MpesaFilter.kt` | Accepts the sender `MPESA` or `M-PESA` and a message that starts with a 10 character M-Pesa code |
-| Local store | `Store.kt`, `Vault.kt` | SQLite queue keyed by M-Pesa code. Every message body is encrypted with a key held in the Android Keystore |
-| Inbox scanner | `InboxScanner.kt` | Reads the old M-Pesa messages at link time, every time the app is opened, and every 6 hours as a safety net. Messages already stored are skipped without being read again |
-| Sync engine | `SyncEngine.kt` | Sends up to 100 messages per request, oldest first, and marks them sent |
-| Scheduling | `Scheduler.kt`, `Workers.kt` | WorkManager jobs with network constraints and exponential backoff |
-| Server calls | `ApiClient.kt`, `JsonOut.kt`, `ResponseParse.kt` | HTTPS requests with the device key |
-| Settings | `AppSettings.kt` | The device key, encrypted with the Keystore, plus status values |
-| Screen | `MainActivity.kt` | Permission, link, status, sync now, battery help, unlink |
-
-**Sync rules**
-
-- A message the server accepts is marked sent. A message the server says is not a transaction (a failed payment, a balance check) is marked skipped and not resent.
-- No connection, a busy server (429) or a server error (5xx) stops the run and WorkManager retries later with a growing delay.
+- A message the server accepts is marked sent. One it says is not a transaction (a failed payment, a balance check) is marked skipped and not resent.
+- No connection, a busy server (429) or a server error (5xx) stops the run and it is retried with a short growing delay.
 - Any other refusal counts an attempt against those messages. After 5 attempts they are skipped so one bad message cannot block the queue.
-- If the server answers 401, the phone was unlinked. The app clears its key and tells the user to link again.
-- If the server answers that the account is full, syncing pauses and the screen says why.
+- A 401 means the phone was unlinked. The app clears its key and says so.
+- If the account is full, syncing pauses and the screen says why.
+- The app refuses to send anything unless the server address starts with `https://`.
 
 ## Privacy and security
 
-- Permissions: `RECEIVE_SMS` and `READ_SMS` for the messages, `INTERNET` and `ACCESS_NETWORK_STATE` for syncing. There are no contacts, location, storage or notification permissions.
-- Messages from other senders are dropped in memory and never reach the database or the network.
-- The device key is stored encrypted with a Keystore key that never leaves the phone. Backups and device-to-device transfer are switched off for the app.
-- The key can only add M-Pesa messages and read the phone's own sync status. If the phone is lost, send `unlink` on WhatsApp and the key stops working at once.
-- Traffic is HTTPS only, and redirects are not followed.
+- Permissions: `RECEIVE_SMS` and `READ_SMS`, `INTERNET` and `ACCESS_NETWORK_STATE`, plus `RECEIVE_BOOT_COMPLETED` (restart the schedule) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the background-running button). No contacts, location, storage or notification permissions. The CSV is written through Android's save-file picker, so the app has no storage access.
+- Messages from other senders are dropped in memory. The sender must be exactly `MPESA` or `M-PESA`.
+- The local queue is encrypted with a key held in the Android Keystore. The device key is stored encrypted. Backups and device transfer are off.
+- A device key can only add M-Pesa messages and read its own sync status. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
+- Traffic is HTTPS only, redirects are not followed, and replies are size-limited.
+- In the CSV, any field that starts with `=`, `+`, `-`, `@` or a control character gets a leading apostrophe so a spreadsheet cannot run it as a formula.
 - Anyone can send an SMS that looks like M-Pesa, so the server cannot prove a message is genuine. The effect is limited to that user's own numbers.
+
+## Testing
+
+The pure logic (sender filter, code extraction including `Congratulations!`, CSV writing, link codes, JSON, multi-part merging) was compiled with Kotlin 2.0.21 and checked, and a CSV written by the app's own writer loaded in PesaPilot with identical transactions, amounts and fees. The rest of the sources were compiled against the Android API.
+
+Not covered: running on a physical phone. Check on your own handset that a test payment arrives in the dashboard export and, if linked, on WhatsApp within seconds, and that it still does after the phone has been idle overnight.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| The permission cannot be allowed | Allow restricted settings (see Install) |
-| Messages arrive late or only when the app is opened | Open **Battery settings** in the app and allow PesaSync to run in the background. Some brands also have an auto-start or app-lock list that must include it |
-| "That code is wrong or has expired" | Codes work once and last 10 minutes. Send `link` on WhatsApp for a new one |
-| "Could not reach the server" | Check the internet connection and that `pesapilotUrl` is the correct HTTPS address |
-| Many messages show as skipped | Failed payments, balance checks and statements are not transactions. That is normal |
-| The app shows "linked" but the bot says no phone | The phone was unlinked from WhatsApp. The app notices on its next sync |
-| Link refused: maximum phones | An account can have 5 linked phones. Send `unlink` on WhatsApp first |
+| Permission cannot be allowed | Allow restricted settings (see Install) |
+| Messages arrive late | Use **Allow background running** and **Auto-start settings** in the app, and do not Force stop |
+| Export says the file could not be saved | Choose another place, such as Downloads |
+| "That code is wrong or has expired" | Codes work once for 10 minutes; send `link` for a new one |
+| "Could not reach the server" | Check the internet and that `pesapilotUrl` is the right HTTPS address |
+| Many messages show as skipped | Failed payments and balance checks are not transactions; that is normal |
+| Link refused: maximum phones | An account can have 5 phones; send `unlink` on WhatsApp first |
 
 ## Not covered
 
-- iPhone. iOS gives apps no access to SMS, so iPhone users keep pasting messages into WhatsApp.
-- Google Play. Google restricts apps that request SMS permissions, and a read-only tracker is commonly refused. Distribute the signed APK directly, or make PesaSync a full default messaging app before applying. Check the current Play Console policy first.
-- Dual-SIM specifics. Messages from `MPESA` on either SIM are handled the same way.
+- iPhone: iOS gives apps no access to SMS.
+- Google Play: Google restricts SMS permissions and a read-only tracker is commonly refused. Distribute the signed APK directly.

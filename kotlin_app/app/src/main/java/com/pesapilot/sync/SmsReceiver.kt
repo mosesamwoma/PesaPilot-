@@ -18,8 +18,12 @@ class SmsReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
-                IngestQueue.accept(appContext, merged)
+                IngestQueue.acceptAndSync(appContext, merged)
             } catch (e: Exception) {
+                try {
+                    if (AppSettings(appContext).isLinked()) Scheduler.syncSoon(appContext)
+                } catch (ignored: Exception) {
+                }
             } finally {
                 pending.finish()
             }

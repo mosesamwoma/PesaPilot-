@@ -2,6 +2,8 @@ package com.pesapilot.sync
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -10,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -38,11 +41,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: AppSettings
     private var busy = false
     private var message: String? = null
+    private var inboxCount = -1
+    private var pendingMode = ExportMode.ALL
 
     private val refresh = object : Runnable {
         override fun run() {
-            if (settings.isLinked() && hasSmsPermission()) {
-                if (!busy) message = null
+            if (settings.isLinked() && hasSmsPermission() && !busy) {
                 render()
             }
             handler.postDelayed(this, 3000)
@@ -64,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         render()
         catchUp()
+        refreshInboxCount()
         handler.postDelayed(refresh, 3000)
     }
 
@@ -80,15 +85,79 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
+        catchUp()
+        refreshInboxCount()
+    }
+
+    @Deprecated("Framework result callback, used for the save-file picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
+        val target = data?.data ?: return
+        val mode = pendingMode
+        val appContext = applicationContext
+        busy = true
+        message = "Saving your M-Pesa messages..."
+        render()
+        background.execute {
+            val appSettings = AppSettings(appContext)
+            val since = if (mode == ExportMode.NEW) appSettings.lastExportMs else 0L
+            val outcome = try {
+                val result = CsvExport.write(appContext, target, since)
+                if (result.newestMs > appSettings.lastExportMs) appSettings.lastExportMs = result.newestMs
+                appSettings.lastExportCount = result.rows
+                if (result.rows == 0) "Saved. There were no new M-Pesa messages to add."
+                else "Saved ${result.rows} M-Pesa messages. Copy the file into the data/raw folder of PesaPilot on your computer."
+            } catch (e: Exception) {
+                "The file could not be saved. Pick another place, such as Downloads, and try again."
+            }
+            runOnUiThread {
+                busy = false
+                message = outcome
+                render()
+            }
+        }
     }
 
     private fun catchUp() {
-        if (!settings.isLinked() || !hasSmsPermission()) return
+        if (!hasSmsPermission()) return
         val appContext = applicationContext
-        Scheduler.schedulePeriodic(appContext)
         background.execute {
             InboxScanner.scan(appContext)
-            Scheduler.syncSoon(appContext)
+            if (AppSettings(appContext).isLinked()) {
+                Scheduler.schedulePeriodic(appContext)
+                Scheduler.syncSoon(appContext)
+            }
+        }
+    }
+
+    private fun refreshInboxCount() {
+        if (!hasSmsPermission()) return
+        val appContext = applicationContext
+        background.execute {
+            val count = try {
+                CsvExport.countMessages(appContext)
+            } catch (e: Exception) {
+                -1
+            }
+            runOnUiThread {
+                inboxCount = count
+                if (!busy) render()
+            }
+        }
+    }
+
+    private fun startExport(mode: ExportMode) {
+        pendingMode = mode
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "text/csv"
+        intent.putExtra(Intent.EXTRA_TITLE, CsvExport.suggestedName(mode))
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT)
+        } catch (e: ActivityNotFoundException) {
+            message = "This phone has no file picker. Install Files by Google and try again."
+            render()
         }
     }
 
@@ -117,6 +186,11 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
+    private fun ignoringBatteryLimits(): Boolean {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return power.isIgnoringBatteryOptimizations(packageName)
+    }
+
     private fun label(text: String, size: Float = 16f, color: Int? = null, bold: Boolean = false): TextView {
         val view = TextView(this)
         view.text = text
@@ -129,13 +203,19 @@ class MainActivity : AppCompatActivity() {
         return view
     }
 
+    private fun heading(text: String): TextView {
+        val view = label(text, 20f, null, true)
+        (view.layoutParams as LinearLayout.LayoutParams).topMargin = dp(28)
+        return view
+    }
+
     private fun action(text: String, enabled: Boolean = true, onClick: () -> Unit): Button {
         val button = Button(this)
         button.text = text
         button.isEnabled = enabled
         button.setOnClickListener { onClick() }
         val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        params.topMargin = dp(16)
+        params.topMargin = dp(12)
         button.layoutParams = params
         return button
     }
@@ -147,17 +227,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("PesaSync", 28f, null, true))
         val note = message
         if (note != null) root.addView(label(note, 15f, color(R.color.good)))
-        when {
-            !hasSmsPermission() -> showPermission()
-            settings.isLinked() -> showLinked()
-            else -> showLink()
+        if (!hasSmsPermission()) {
+            showPermission()
+            return
         }
+        showExport()
+        showKeepRunning()
+        if (settings.isLinked()) showLinked() else showLink()
     }
 
     private fun showPermission() {
         root.addView(
             label(
-                "PesaSync needs permission to read your M-Pesa messages. Only messages from MPESA are kept. " +
+                "PesaSync needs permission to read your M-Pesa messages. Only messages from MPESA are used. " +
                     "Every other message stays untouched and is never stored or sent.",
                 16f,
                 null
@@ -191,12 +273,97 @@ class MainActivity : AppCompatActivity() {
         if (settings.isLinked()) root.addView(unlinkButton())
     }
 
+    private fun showExport() {
+        root.addView(heading("Your M-Pesa messages"))
+        val found = if (inboxCount < 0) "Counting your M-Pesa messages..." else "$inboxCount M-Pesa messages on this phone"
+        root.addView(label(found, 16f, null))
+        val last = settings.lastExportMs
+        if (last > 0L) {
+            val when_ = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))
+            root.addView(label("Last export covered messages up to $when_ (${settings.lastExportCount} saved).", 14f, color(R.color.muted)))
+        }
+        root.addView(action("Export all M-Pesa messages (CSV)", !busy) { startExport(ExportMode.ALL) })
+        root.addView(action("Export only new messages since last export", !busy && last > 0L) { startExport(ExportMode.NEW) })
+        root.addView(
+            label(
+                "The file stays on your phone until you move it. Copy it into the data/raw folder of PesaPilot on " +
+                    "your computer and the dashboard reads it. Exporting never sends anything to a server.",
+                14f,
+                color(R.color.muted)
+            )
+        )
+    }
+
+    private fun showKeepRunning() {
+        root.addView(heading("Keep it running"))
+        val allowed = ignoringBatteryLimits()
+        root.addView(
+            label(
+                if (allowed) "Background running is allowed."
+                else "Your phone may pause PesaSync in the background, which delays new messages.",
+                16f,
+                if (allowed) color(R.color.good) else color(R.color.bad)
+            )
+        )
+        if (!allowed) root.addView(action("Allow background running") { requestBatteryExemption() })
+        root.addView(action("Auto-start settings") { openAutoStart() })
+        root.addView(
+            label(
+                "Tecno, Infinix, itel, Xiaomi, Oppo, Vivo and Huawei phones also have an Auto-start or " +
+                    "Protected apps list: switch PesaSync on there. Do not use Force stop, because Android then ignores " +
+                    "PesaSync until you open it again.",
+                14f,
+                color(R.color.muted)
+            )
+        )
+    }
+
+    private fun requestBatteryExemption() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            return
+        } catch (e: Exception) {
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (e: Exception) {
+            message = "Open the phone settings, find Battery, and allow PesaSync to run in the background."
+            render()
+        }
+    }
+
+    private fun openAutoStart() {
+        val screens = listOf(
+            ComponentName("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+            ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")
+        )
+        for (screen in screens) {
+            try {
+                startActivity(Intent().setComponent(screen))
+                return
+            } catch (e: Exception) {
+            }
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            message = "Open the phone settings and find PesaSync under Apps."
+            render()
+        }
+    }
+
     private fun showLink() {
+        root.addView(heading("PesaPilot on WhatsApp (optional)"))
         val notice = settings.notice
         if (notice != null) root.addView(label(notice, 15f, color(R.color.bad)))
         root.addView(
             label(
-                "New here? Ask the administrator for an invite code and send it to PesaPilot on WhatsApp first.",
+                "You do not need this to export your CSV. Link only if you also want to ask questions about your " +
+                    "money on WhatsApp. New messages are then sent automatically.",
                 14f,
                 color(R.color.muted)
             )
@@ -223,7 +390,7 @@ class MainActivity : AppCompatActivity() {
         inputParams.topMargin = dp(16)
         input.layoutParams = inputParams
         root.addView(input)
-        root.addView(action(if (busy) "Linking..." else "Link this phone", !busy) {
+        root.addView(action(if (busy) "Please wait..." else "Link this phone", !busy) {
             val code = LinkCode.normalize(input.text.toString())
             if (code == null) {
                 message = "That code does not look right. It has 10 letters and numbers, like ABCD-EFGH-JK."
@@ -244,18 +411,18 @@ class MainActivity : AppCompatActivity() {
             val name = (Build.MANUFACTURER + " " + Build.MODEL).trim().take(60)
             val result = try {
                 ApiClient(BuildConfig.SERVER_URL).link(code, name)
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 null
             }
             val outcome: String = when {
-                result == null -> "Could not reach the server. Check your internet connection and try again."
+                result == null || result.code == 0 -> "Could not reach the server. Check your internet connection and try again."
                 result.code == 200 -> {
                     val key = ResponseParse.deviceKey(result.body)
                     if (key == null) {
                         "The server gave an unexpected reply. Try again."
                     } else {
                         AppSettings(appContext).saveLink(key, name)
-                        InboxScanner.scan(appContext)
+                        InboxScanner.scan(appContext, true)
                         AppSettings(appContext).scanned = true
                         Scheduler.schedulePeriodic(appContext)
                         Scheduler.syncSoon(appContext)
@@ -276,10 +443,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLinked() {
+        root.addView(heading("PesaPilot on WhatsApp"))
         val store = Store.get(this)
         val counts = store.counts()
         val last = settings.lastSyncMs
-        root.addView(label("Linked as " + settings.deviceName(), 18f, color(R.color.good), true))
+        root.addView(label("Linked as " + settings.deviceName(), 17f, color(R.color.good), true))
         root.addView(
             label(
                 "Last sync: " + (if (last == 0L) "not yet" else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))),
@@ -296,41 +464,43 @@ class MainActivity : AppCompatActivity() {
         } else if (problem != null) {
             root.addView(label(problem, 15f, color(R.color.bad)))
         }
-        root.addView(action("Sync now") {
-            message = "Checking your messages..."
-            render()
-            val appContext = applicationContext
-            background.execute {
-                InboxScanner.scan(appContext)
-                Scheduler.syncSoon(appContext)
-                runOnUiThread {
-                    message = "Sync started."
-                    render()
+        root.addView(action("Sync now", !busy) { syncNow() })
+        root.addView(unlinkButton())
+    }
+
+    private fun syncNow() {
+        busy = true
+        message = "Checking your messages..."
+        render()
+        val appContext = applicationContext
+        background.execute {
+            val outcome = try {
+                InboxScanner.scan(appContext, true)
+                when (SyncEngine.run(appContext)) {
+                    SyncOutcome.OK -> "Everything is sent."
+                    SyncOutcome.RETRY -> {
+                        Scheduler.syncSoon(appContext)
+                        "Could not finish now. PesaSync will keep trying by itself."
+                    }
+                    SyncOutcome.FULL -> "Your account has reached its transaction limit."
+                    SyncOutcome.UNLINKED -> "This phone was unlinked."
+                    SyncOutcome.NOT_LINKED -> "This phone is not linked."
                 }
+            } catch (e: Exception) {
+                "Something went wrong. Try again in a moment."
             }
-        })
-        root.addView(action("Battery settings") {
-            try {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            } catch (e: ActivityNotFoundException) {
-                message = "Open the phone settings, find Battery, and allow PesaSync to run in the background."
+            runOnUiThread {
+                busy = false
+                message = outcome
                 render()
             }
-        })
-        root.addView(
-            label(
-                "Tip: if your phone stops background apps, allow PesaSync in Battery settings so new M-Pesa messages arrive instantly.",
-                14f,
-                color(R.color.muted)
-            )
-        )
-        root.addView(unlinkButton())
+        }
     }
 
     private fun unlinkButton(): Button = action("Unlink this phone") {
         AlertDialog.Builder(this)
             .setTitle("Unlink this phone?")
-            .setMessage("PesaSync will stop sending new M-Pesa messages and clear its local copy. Your data in PesaPilot stays.")
+            .setMessage("PesaSync will stop sending new M-Pesa messages to WhatsApp and clear its local copy. Your data in PesaPilot stays. CSV export keeps working.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Unlink") { _, _ -> unlink() }
             .show()
@@ -354,5 +524,9 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
         }
+    }
+
+    companion object {
+        private const val REQUEST_EXPORT = 4711
     }
 }
