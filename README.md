@@ -199,6 +199,8 @@ docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d --build
 
 The `api` container publishes on `127.0.0.1:8000` only. Leave `FORWARDED_ALLOW_IPS` empty.
 
+The shipped `nginx.conf` is HTTP-only for initial setup. For an existing Certbot-managed site, do not overwrite its active config with this file; merge the location rules while preserving its HTTPS server block and certificate directives.
+
 ```bash
 sudo cp nginx.conf /etc/nginx/sites-available/pesapilot
 sudo ln -s /etc/nginx/sites-available/pesapilot /etc/nginx/sites-enabled/
