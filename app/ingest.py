@@ -111,13 +111,14 @@ def parse_message_batch(messages: List[Dict[str, Any]],
         if not isinstance(body, str) or not (10 <= len(body) <= 1000):
             rejected += 1
             continue
-        record = parser._parse_sms_text(body)
+        raw_t = item.get('t')
+        received_ms = None
+        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) and raw_t > 0:
+            received_ms = int(raw_t)
+        record = parser.parse_message(body, received_ms)
         if record is None:
             rejected += 1
             continue
-        raw_t = item.get('t')
-        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) and raw_t > 0:
-            record['timestamp'] = parser._parse_timestamp(str(int(raw_t)), '', body)
         result = _normalize(record)
         if result is None:
             rejected += 1
