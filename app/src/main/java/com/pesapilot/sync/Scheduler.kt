@@ -21,16 +21,16 @@ object Scheduler {
     fun syncSoon(context: Context) {
         val request = OneTimeWorkRequest.Builder(SyncWorker::class.java)
             .setConstraints(network())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 20, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(SYNC_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueueUniqueWork(SYNC_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
     fun schedulePeriodic(context: Context) {
-        val request = PeriodicWorkRequest.Builder(CatchUpWorker::class.java, 6, TimeUnit.HOURS)
+        val request = PeriodicWorkRequest.Builder(CatchUpWorker::class.java, 15, TimeUnit.MINUTES)
             .setConstraints(network())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniquePeriodicWork(CATCH_UP_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)

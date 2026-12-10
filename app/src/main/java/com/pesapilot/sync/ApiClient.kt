@@ -7,7 +7,13 @@ import java.net.URL
 
 class ApiResult(val code: Int, val body: String)
 
-class ApiClient(private val baseUrl: String) {
+class ApiClient(
+    private val baseUrl: String,
+    private val connectTimeoutMs: Int = 15000,
+    private val readTimeoutMs: Int = 30000
+) {
+
+    val isSecure: Boolean get() = baseUrl.startsWith("https://")
 
     fun link(code: String, deviceName: String): ApiResult =
         request("POST", "/v1/device/link", null, JsonOut.link(code, deviceName))
@@ -19,12 +25,14 @@ class ApiClient(private val baseUrl: String) {
         request("DELETE", "/v1/device", deviceKey, null)
 
     private fun request(method: String, path: String, deviceKey: String?, json: String?): ApiResult {
+        if (!isSecure) return ApiResult(0, "")
         val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
-            connection.connectTimeout = 15000
-            connection.readTimeout = 30000
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
             connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "PesaSync/" + BuildConfig.VERSION_NAME)
             if (deviceKey != null) {

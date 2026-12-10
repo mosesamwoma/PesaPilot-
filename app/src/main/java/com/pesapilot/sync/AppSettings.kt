@@ -27,7 +27,10 @@ class AppSettings(context: Context) {
     }
 
     fun clearLink() {
+        val exportMs = lastExportMs
+        val exportCount = lastExportCount
         prefs.edit().clear().commit()
+        prefs.edit().putLong("last_export", exportMs).putInt("last_export_count", exportCount).commit()
     }
 
     var notice: String?
@@ -56,6 +59,24 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("full", false)
         set(value) {
             prefs.edit().putBoolean("full", value).apply()
+        }
+
+    var lastScanMs: Long
+        get() = prefs.getLong("last_scan", 0L)
+        set(value) {
+            prefs.edit().putLong("last_scan", value).apply()
+        }
+
+    var lastExportMs: Long
+        get() = prefs.getLong("last_export", 0L)
+        set(value) {
+            prefs.edit().putLong("last_export", value).apply()
+        }
+
+    var lastExportCount: Int
+        get() = prefs.getInt("last_export_count", 0)
+        set(value) {
+            prefs.edit().putInt("last_export_count", value).apply()
         }
 
     var scanned: Boolean

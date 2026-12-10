@@ -1,22 +1,44 @@
 package com.pesapilot.sync
 
 import android.content.Context
-import java.io.IOException
+import android.os.SystemClock
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 enum class SyncOutcome { OK, RETRY, UNLINKED, FULL, NOT_LINKED }
 
 object SyncEngine {
     private const val BATCH_SIZE = 100
     private const val MAX_ATTEMPTS = 5
+    private val lock = ReentrantLock()
 
-    fun run(context: Context): SyncOutcome {
+    fun run(context: Context, budgetMs: Long = 0L): SyncOutcome {
+        val deadline = if (budgetMs > 0L) SystemClock.elapsedRealtime() + budgetMs else Long.MAX_VALUE
+        val acquired = if (budgetMs > 0L) lock.tryLock(minOf(budgetMs, 3000L), TimeUnit.MILLISECONDS) else {
+            lock.lock()
+            true
+        }
+        if (!acquired) return SyncOutcome.RETRY
+        try {
+            return runLocked(context, deadline, budgetMs > 0L)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun runLocked(context: Context, deadline: Long, fast: Boolean): SyncOutcome {
         val settings = AppSettings(context)
         val key = settings.deviceKey() ?: return SyncOutcome.NOT_LINKED
         val store = Store.get(context)
         val vault = Vault()
-        val api = ApiClient(BuildConfig.SERVER_URL)
+        val api = if (fast) ApiClient(BuildConfig.SERVER_URL, 3000, 4000) else ApiClient(BuildConfig.SERVER_URL)
+        if (!api.isSecure) {
+            settings.lastError = "The server address must start with https://"
+            return SyncOutcome.RETRY
+        }
 
         while (true) {
+            if (SystemClock.elapsedRealtime() >= deadline) return SyncOutcome.RETRY
             val batch = store.pending(BATCH_SIZE)
             if (batch.isEmpty()) {
                 settings.lastError = null
@@ -40,7 +62,7 @@ object SyncEngine {
 
             val result = try {
                 api.send(key, JsonOut.batch(items))
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 settings.lastError = "No connection to the server"
                 return SyncOutcome.RETRY
             }
