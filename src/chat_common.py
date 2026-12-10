@@ -106,6 +106,33 @@ SET_BUDGET_PATTERN = re.compile(
 )
 _HAS_DIGIT = re.compile(r'\d')
 
+CATEGORIZE_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:re-?categori[sz]e|categori[sz]e|tag|label|mark)\s+(?P<target>.+?)\s+"
+    r"(?:as|to|into|under)\s+(?:the\s+)?(?P<category>[a-z][a-z ]{1,40}?)(?:\s+category)?\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+UNCATEGORIZE_RE = re.compile(
+    r"^\s*(?:un-?categori[sz]e|(?:reset|clear|remove|undo)\s+(?:the\s+)?categor(?:y|ies|ize|ise)(?:\s+(?:for|of))?)\s+"
+    r"(?P<target>.+?)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+CATEGORY_RULES_RE = re.compile(
+    r"^\s*(?:(?:show|list|view)\s+)?(?:my\s+)?categor(?:y|ies)\s+rules?\s*\??\s*$", re.IGNORECASE,
+)
+
+
+def parse_category_command(text: str) -> Optional[Dict[str, str]]:
+    raw = (text or '').strip()[:300]
+    match = CATEGORIZE_RE.match(raw)
+    if match and not raw.lower().startswith(('set budget', 'mark all', 'mark as')):
+        return {'action': 'set', 'target': match.group('target').strip(), 'category': match.group('category').strip()}
+    match = UNCATEGORIZE_RE.match(raw)
+    if match:
+        return {'action': 'reset', 'target': match.group('target').strip()}
+    if CATEGORY_RULES_RE.match(raw):
+        return {'action': 'list'}
+    return None
+
 CATEGORY_SYNONYMS: Dict[str, List[str]] = {
     'food': ['food', 'groceries', 'grocery', 'eating', 'restaurant', 'eats', 'lunch', 'dinner', 'kibanda', 'mama mboga'],
     'transport': ['transport', 'fare', 'matatu', 'uber', 'bolt', 'taxi', 'fuel', 'petrol', 'boda'],
@@ -114,7 +141,7 @@ CATEGORY_SYNONYMS: Dict[str, List[str]] = {
     'shopping': ['shopping', 'shop', 'clothes', 'clothing', 'retail'],
     'health': ['health', 'medical', 'hospital', 'clinic', 'pharmacy', 'medicine', 'nhif', 'sha'],
     'education': ['education', 'school fees', 'fees', 'tuition', 'school'],
-    'entertainment': ['entertainment', 'movies', 'netflix', 'showmax', 'fun', 'leisure', 'games'],
+    'entertainment': ['entertainment', 'movies', 'netflix', 'showmax', 'fun', 'leisure', 'games', 'bets', 'bet', 'betting', 'gambling', 'sportpesa', 'betika'],
     'savings': ['savings', 'saving', 'sacco', 'mmf', 'chama'],
     'business': ['business', 'stock', 'supplies', 'wholesale'],
     'grooming': ['grooming', 'salon', 'barber', 'haircut', 'beauty'],
@@ -137,6 +164,15 @@ HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
   • "Overview" (one image with six charts) · "Forecast my spending next 14 days"
   • Any period: "last month", "in August", "Q1", "last 90 days", "2025", exact dates, "all time"
 
+**FEES AND FREE TRANSACTIONS**:
+  • "How much have I paid in fees?" · "Which transactions were free?" · "What did withdrawals cost me?"
+  • "Fees this month" · "Most expensive fee" · "How many free transactions this week?"
+
+**FIX A CATEGORY**:
+  • "Categorize Adan as food" → every payment to Adan moves to food (charts, budgets and answers all update)
+  • "Categorize Mama Mboga as groceries" or invent your own, like "categorize Kamau as church"
+  • "Uncategorize Adan" → back to the automatic category · "Category rules" → everything you have fixed
+
 **SMART INSIGHTS**:
   • "Financial health score" → score out of 100 with tips and a scorecard chart
   • "Recurring payments" / "my habits" → subscriptions and daily habits detected from your history
@@ -157,7 +193,7 @@ HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
   • "Weekly summary" → Last full week (Mon-Sun) vs the week before
   • "Monthly summary" → Last full calendar month vs the month before
   • "90 days" / "All time" → Extended periods
-{manual_sms}
+{account}
 **FORECASTING**:
   • "Forecast" / "Forecast 7 days" / "Forecast 30 days"
   • Backtested on your own history, with a likely range and honest confidence
@@ -177,16 +213,14 @@ Just ask naturally! Charts & analysis are smart."""
 def help_text(dashboard: bool = False) -> str:
     if dashboard:
         return HELP_SECTIONS.format(
-            manual_sms="",
+            account="",
             anomaly_page="  • Also browsable on the Anomalies page in the sidebar\n",
             budget_tail="  • Manage budgets anytime on the Budgets page in the sidebar\n",
         )
     return HELP_SECTIONS.format(
-        manual_sms=(
-            "\n**ADD NEW TRANSACTIONS**:\n"
-            "  • Paste the full M-Pesa message here, then send your PIN when asked (a few messages at once also work)\n"
-            "  • With the PesaSync app connected you never need to: new messages arrive on their own\n"
-            "\n**ACCOUNT**:\n"
+        account=(
+            "\n**YOUR PHONE AND ACCOUNT**:\n"
+            "  • The PesaSync app sends new M-Pesa messages by itself, nothing to paste or upload\n"
             "  • \"Dashboard\" → private web dashboard link\n"
             "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaSync app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
@@ -311,8 +345,8 @@ def period_label(days: Optional[int]) -> str:
 def daily_summary_text(summary: Dict, manual_sms_hint: bool = True) -> str:
     if not summary or summary.get('total_transactions', 0) == 0:
         hint = (
-            "Paste an M-Pesa message here, or open the PesaSync app so it can catch up."
-            if manual_sms_hint else "Start tracking by adding M-Pesa transactions."
+            "If you expected some, open the PesaSync app so it can catch up."
+            if manual_sms_hint else "Export a fresh CSV from the PesaSync app and copy it into data/raw."
         )
         return f"No transactions recorded today.\n\n{hint}"
 
@@ -423,6 +457,8 @@ def detect_intent(question: str) -> Tuple[str, Optional[str]]:
     q = (question or '').lower().strip()
     if is_set_budget_command(q):
         return 'set_budget', None
+    if parse_category_command(q):
+        return 'categorize', None
     if matches_any_keyword(q, BUDGET_STATUS_KEYWORDS):
         return 'budget_status', None
     if matches_any_keyword(q, ANOMALY_KEYWORDS):

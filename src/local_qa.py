@@ -53,6 +53,14 @@ _STOP = {
     'did', 'again', 'ever', 'long', 'much', 'less', 'more', 'good', 'bad',
 }
 
+_FILLER = {
+    'should', 'would', 'could', 'aim', 'compared', 'compare', 'think', 'advice', 'advise', 'tips', 'tip', 'help', 'improve',
+    'reduce', 'cut', 'save', 'saving', 'good', 'bad', 'healthy', 'okay', 'fine', 'normal', 'enough', 'too', 'very', 'really',
+    'think', 'recommend', 'suggest', 'worried', 'worry', 'afford', 'sustainable', 'realistic', 'typical', 'someone', 'anyone',
+    'student', 'students', 'nairobi', 'kenya', 'kenyan', 'person', 'people', 'family', 'budget', 'plan', 'goal', 'goals',
+    'about', 'regarding', 'whether', 'if', 'or', 'but', 'because', 'why', 'is', 'am', 'be', 'are', 'my', 'our', 'your',
+    'their', 'this', 'that', 'these', 'those', 'with', 'without', 'than', 'then', 'there', 'here', 'what', 'which',
+}
 _SPEND_WORDS = {
     'spent', 'spend', 'spending', 'paid', 'pay', 'sent', 'send', 'expense', 'expenses', 'expenditure', 'bought', 'buy',
     'outgoing', 'debit', 'debited', 'purchase', 'purchases', 'payments', 'payment', 'withdrew', 'withdrawn',
@@ -82,7 +90,7 @@ _FIRST_RE = re.compile(r"\b(?:first|earliest|oldest|very\s+first|initial)\b")
 _BIGGEST_RE = re.compile(r"\b(?:biggest|largest|highest|greatest|maximum|max|top|priciest|most\s+expensive|costliest)\b")
 _SMALLEST_RE = re.compile(r"\b(?:smallest|lowest|least|minimum|min|cheapest|tiniest)\b")
 _COUNT_RE = re.compile(r"\bhow\s+many\b|\bnumber\s+of\b|\bcount\b|\bhow\s+(?:often|frequently)\b")
-_AVG_RE = re.compile(r"\b(?:average|avg|mean|typical|usually|per\s+day|daily\s+average|a\s+day)\b")
+_AVG_RE = re.compile(r"\b(?:average|avg|mean|typical|usually|per\s+day|daily\s+average|a\s+day|per\s+week|a\s+week|weekly\s+average|per\s+month|a\s+month|monthly\s+average)\b")
 _TOTAL_RE = re.compile(r"\b(?:total|sum|altogether|overall|in\s+total|how\s+much|how\s+many\s+kes)\b")
 _NET_RE = re.compile(r"\b(?:net|net\s+flow|saved|savings?|left\s+over|surplus|deficit)\b")
 _COMPARE_RE = re.compile(r"\b(?:compare|compared|comparison|versus|vs|than\s+(?:last|previous)|more\s+than|less\s+than|difference)\b")
@@ -102,6 +110,22 @@ _N_WORD_RE = re.compile(r"\b(?:last|latest|recent|top|first|biggest|largest|smal
 _N_TRAIL_RE = re.compile(r"\b(\d{1,3})\s+(?:last|latest|recent|biggest|largest|smallest|top)\b")
 _AMOUNT_RE = re.compile(r"\b(?:over|above|more\s+than|greater\s+than|at\s+least|exceeding)\s+(?:kes\s*|ksh\s*)?(\d[\d,]*)|\b(?:under|below|less\s+than|at\s+most)\s+(?:kes\s*|ksh\s*)?(\d[\d,]*)")
 
+_FREE_RE = re.compile(
+    r"\bfree\b|\b(?:no|zero|without)\s+(?:a\s+|any\s+)?(?:fees?|charges?|costs?)\b|\bcost\s*nothing\b|\bnot\s+charged\b|\buncharged\b"
+)
+_FLOW_RE = re.compile(
+    r"\b(?:came\s+in|went\s+out|in\s+and\s+out|in\s+(?:vs|versus)\s+out|money\s+in|money\s+out|cash\s*flow|net\s+(?:flow|income|position)|"
+    r"income\s+(?:vs|versus|and|against)\s+(?:spending|expenses?|expenditure)|(?:earn\w*|made)\s+(?:vs|versus|and)\s+spen\w+)\b"
+)
+_ADVICE_RE = re.compile(
+    r"\b(?:should|advice|advise|healthy|unhealthy|too\s+much|enough|worried|worry|improve|reduce|cut\s+down|tips?|why|recommend\w*|"
+    r"good\s+or\s+bad|is\s+it\s+ok(?:ay)?|overspend\w*|afford|sustainable|realistic|what\s+if|how\s+can\s+i|how\s+do\s+i|"
+    r"should\s+i|am\s+i\s+(?:spending|saving|doing))\b"
+)
+_FREQUENT_RE = re.compile(r"\b(?:frequent\w*|regular\w*|common\w*|often)\b")
+_CONTACTS_RE = re.compile(r"\b(?:contacts?|people|person|persons|who|recipients?|customers?)\b")
+_WEEKEND_RE = re.compile(r"\bweekends?\b")
+_WEEKDAYS_RE = re.compile(r"\bweekdays\b")
 _PERIOD_PHRASE_RE = re.compile(r'\b(?:last|previous|past|this|current)\s+(?:\d+\s+)?(?:day|week|month|year|quarter|fortnight)s?\b|\b(?:last|past)\s+(?:few|couple\s+of)\s+\w+\b')
 _DAY_NAMES = {'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3, 'friday': 4, 'saturday': 5, 'sunday': 6}
 
@@ -233,7 +257,7 @@ def _match_category(q: str, frame: pd.DataFrame) -> Optional[str]:
                 score = len(word)
                 if best is None or score > best[0]:
                     best = (score, category)
-    if re.search(r'\bpersonal\b|\bfriends?\b|\bfamily\b', q):
+    if re.search(r'\bpersonal\b|\bfriends?\b|\bfamily\b|\bpeople\b|\bp2p\b', q) and not re.search(r'\bwho\b|\bhow\s+many\s+(?:different|people)', q):
         best = best or (8, 'personal')
     if best:
         return best[1]
@@ -247,6 +271,7 @@ def _match_recipients(q: str, frame: pd.DataFrame, category: Optional[str]) -> T
     if frame.empty:
         return [], ''
     tokens = [t for t in re.findall(r"[a-z0-9&]+", q) if t not in _STOP and len(t) >= 3 and not t.isdigit()][:12]
+    tokens = [t for t in tokens if t not in _FILLER or re.search(rf"\b(?:to|from|at|with|for)\s+(?:the\s+|a\s+)?{re.escape(t)}\b", q)]
     if category:
         cat_words = {w for words in CATEGORY_SYNONYMS.get(category, []) for w in words.split()} | {category}
         tokens = [t for t in tokens if t not in cat_words]
@@ -269,9 +294,82 @@ def _match_recipients(q: str, frame: pd.DataFrame, category: Optional[str]) -> T
                 scored[k] = scored.get(k, 0) + 1
     if not scored:
         return [], ''
+    if len(tokens) >= 3 and len(matched_tokens) / len(tokens) < 0.67:
+        return [], ''
     top = max(scored.values())
     chosen = [k for k, v in scored.items() if v == top]
     return chosen, ' '.join(matched_tokens)
+
+
+def _default_window(frame: pd.DataFrame, today: date) -> Period:
+    end = today
+    if frame is not None and not frame.empty:
+        newest = pd.Timestamp(frame['date'].max()).date()
+        if newest < today - timedelta(days=29):
+            end = newest
+    label = 'last 30 days' if end == today else f'last 30 days (to {end.strftime("%d %b %Y")})'
+    return Period(end - timedelta(days=29), end, label)
+
+
+def _net_text(frame: pd.DataFrame, period: Optional[Period], today: date) -> QAResult:
+    window = period or Period(today.replace(day=1), today, 'this month')
+    base = _apply_period(frame, window)
+    label = window.label
+    if base.empty and period is None:
+        window = _default_window(frame, today)
+        base, label = _apply_period(frame, window), window.label
+    if base.empty:
+        return QAResult(_empty_note(frame, 'transactions', label), 'net')
+    income = float(base.loc[base['is_income'], 'amount'].sum())
+    spent = float(base.loc[base['is_spend'], 'amount'].sum())
+    fees = float(base['transaction_cost'].sum())
+    net = income - spent - fees
+    sign = 'ahead' if net >= 0 else 'behind'
+    fee_part = f' plus {_kes(fees, True)} in fees' if fees else ''
+    return QAResult(
+        f'For {label} money in was {_kes(income)} and money out was {_kes(spent)}{fee_part}, so you are {_kes(abs(net))} {sign}.',
+        'net',
+    )
+
+
+def _fees_text(base: pd.DataFrame, frame: pd.DataFrame, label: str, q: str, n: Optional[int]) -> QAResult:
+    spend = base[base['is_spend']]
+    if spend.empty:
+        return QAResult(_empty_note(frame, 'payments', label), 'fees')
+    charged = spend[spend['transaction_cost'] > 0]
+    free = spend[spend['transaction_cost'] <= 0]
+    total_fees = float(spend['transaction_cost'].sum())
+    sent = float(spend['amount'].sum())
+    when = _when(label)
+    if _FREE_RE.search(q):
+        share = len(free) / len(spend) * 100
+        head = f'{len(free)} of your {len(spend)} payments {when} were free ({share:.0f}%). {len(charged)} were charged, costing {_kes(total_fees, True)} in all.'
+        if _COUNT_RE.search(q) or free.empty:
+            return QAResult(head, 'fees')
+        picked = free.sort_values('timestamp', ascending=False).head(n or 5)
+        return QAResult(head + '\n' + _list_text(picked, f'The latest {len(picked)} free ones:'), 'fees')
+    if _BIGGEST_RE.search(q) or re.search(r'\bmost\s+expensive\b', q):
+        if charged.empty:
+            return QAResult(f'You paid no fees {when}. Everything was free.', 'fees')
+        top = charged.sort_values('transaction_cost', ascending=False).head(n or 3)
+        lines = [f'Your biggest fees {when}:']
+        for i, (_, row) in enumerate(top.iterrows(), start=1):
+            lines.append(f'{i}. {_kes(float(row["transaction_cost"]), True)} fee on {_tx_line(row)}')
+        return QAResult('\n'.join(lines), 'fees')
+    if charged.empty:
+        return QAResult(f'You paid no fees {when}: all {len(spend)} payments were free.', 'fees')
+    avg = total_fees / len(charged)
+    pct = (total_fees / sent * 100) if sent else 0.0
+    lines = [
+        f'You paid {_kes(total_fees, True)} in M-Pesa fees {when}.',
+        f'{len(charged)} of {len(spend)} payments were charged (average fee {_kes(avg, True)}), {len(free)} were free. Fees were {pct:.2f}% of the {_kes(sent)} you sent.',
+    ]
+    by_type = charged.groupby('type').agg(fees=('transaction_cost', 'sum'), count=('amount', 'size')).sort_values('fees', ascending=False)
+    if len(by_type) > 1:
+        names = {'payment': 'payments', 'withdrawal': 'withdrawals', 'airtime': 'airtime', 'transfer': 'transfers', 'debit': 'debits'}
+        parts = [f'{names.get(str(t), str(t))} {_kes(float(r["fees"]), True)} ({int(r["count"])})' for t, r in by_type.iterrows()]
+        lines.append('Where it went: ' + ', '.join(parts) + '.')
+    return QAResult('\n'.join(lines), 'fees')
 
 
 def _apply_period(frame: pd.DataFrame, period: Optional[Period]) -> pd.DataFrame:
@@ -421,13 +519,14 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             min_amount = float(amount_match.group(1).replace(',', ''))
         elif amount_match.group(2):
             max_amount = float(amount_match.group(2).replace(',', ''))
-    unmatched = re.search(r"\b(?:to|from|at|with)\s+([a-z][a-z'&]{2,})\b", q_nocount)
+    unmatched = re.search(r"\b(?:to|from|at|with|on)\s+([a-z][a-z'&]{2,})\b", q_nocount)
     if unmatched and not recipients and not category and (_SPEND_WORDS | _INCOME_WORDS) & set(tokens):
         word = unmatched.group(1)
-        if word not in _STOP and resolve_period(word, today) is None and word not in ('me', 'you', 'her', 'him', 'them', 'date'):
+        if word not in _STOP and resolve_period(word, today) is None and word not in ('me', 'you', 'her', 'him', 'them', 'date', 'weekends', 'weekend', 'weekdays', 'the', 'my', 'this', 'that'):
             return QAResult(f'I could not find anyone matching "{word}" in your history. Check the spelling, or try "top 5 places I spend on".', 'not_found')
     day_filter = next((v for k, v in _DAY_NAMES.items() if re.search(rf'\bon\s+{k}s?\b', q)), None)
 
+    weekend_filter = True if _WEEKEND_RE.search(q) and not re.search(r'\b(?:last|this)\s+weekend\b', q) else (False if _WEEKDAYS_RE.search(q) else None)
     airtime_only = bool(re.search(r'\bairtime\b', q)) and not recipients
     withdraw_only = bool(re.search(r'\bwithdr(?:aw|ew|awn|awals?)\b', q)) and not recipients
 
@@ -443,6 +542,10 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             out = out[out['amount'] < max_amount]
         if day_filter is not None:
             out = out[out['dow'] == day_filter]
+        if weekend_filter is True:
+            out = out[out['dow'] >= 5]
+        elif weekend_filter is False:
+            out = out[out['dow'] < 5]
         if airtime_only:
             out = out[out['type'] == 'airtime']
         if withdraw_only:
@@ -454,12 +557,22 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         scope_bits.append('on airtime')
     elif withdraw_only:
         scope_bits.append('as withdrawals')
+    elif category == 'personal':
+        scope_bits.append('on person-to-person sends')
     elif category:
         scope_bits.append(f'on {category}')
     if recipients:
         scope_bits.append(f'matching "{recipient_term}"')
     if day_filter is not None:
         scope_bits.append(f'on {list(_DAY_NAMES)[day_filter].title()}s')
+    if weekend_filter is True:
+        scope_bits.append('on weekends')
+    elif weekend_filter is False:
+        scope_bits.append('on weekdays')
+    if min_amount is not None:
+        scope_bits.append(f'above {_kes(min_amount)}')
+    if max_amount is not None:
+        scope_bits.append(f'below {_kes(max_amount)}')
     scope = ' '.join(scope_bits)
 
     wants_last_early = bool(_LAST_RE.search(q_intent))
@@ -468,8 +581,20 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         with_balance = frame.dropna(subset=['balance'])
         if with_balance.empty:
             return QAResult('I could not find a balance in your messages yet.', 'balance')
+        if (_BIGGEST_RE.search(q) or _SMALLEST_RE.search(q)) and not re.search(r'\bnow\b|\bcurrent', q):
+            window = period or Period(None, None, 'all time')
+            in_window = _apply_period(with_balance, window)
+            if in_window.empty:
+                return QAResult(_empty_note(frame, 'balances', window.label), 'balance')
+            want_high = bool(_BIGGEST_RE.search(q)) and not _SMALLEST_RE.search(q)
+            row = in_window.loc[in_window['balance'].idxmax() if want_high else in_window['balance'].idxmin()]
+            word = 'highest' if want_high else 'lowest'
+            return QAResult(f'Your {word} M-Pesa balance {_when(window.label)} was {_kes(float(row["balance"]), True)} on {_fmt_when(row["timestamp"])}.', 'balance')
         last = with_balance.sort_values('timestamp').iloc[-1]
         return QAResult(f'Your M-Pesa balance is {_kes(float(last["balance"]), True)} as of {_fmt_when(last["timestamp"])}.', 'balance')
+
+    if _FLOW_RE.search(q) and not recipients and not category:
+        return _net_text(frame, period, today)
 
     if _COMPARE_RE.search(q) and ('month' in q or 'week' in q):
         return _compare(frame, q, direction, today)
@@ -499,14 +624,13 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         hour = int(hours.idxmax())
         return QAResult(f'Most of your transactions happen around {hour:02d}:00 to {hour:02d}:59 ({int(hours.max())} of {len(base)}).', 'hour')
 
-    if _FEES_RE.search(q_intent) and not recipients and not wants_last_early:
-        base = _apply_period(frame, period or Period(None, None, 'all time'))
-        total = float(base['transaction_cost'].sum())
-        label = _period_label(period, 'all time')
+    school_fees = category == 'education' and bool(re.search(r'school|tuition', q))
+    if (_FEES_RE.search(q_intent) or _FREE_RE.search(q)) and not recipients and not wants_last_early and not school_fees:
+        window = period or Period(None, None, 'all time')
+        base = scoped(_apply_period(frame, window))
         if base.empty:
-            return QAResult(_empty_note(frame, 'transactions', label), 'fees')
-        paying = int((base['transaction_cost'] > 0).sum())
-        return QAResult(f'You paid {_kes(total, True)} in M-Pesa fees for {label} across {paying} charged transactions.', 'fees')
+            return QAResult(_empty_note(frame, 'transactions', window.label), 'fees')
+        return _fees_text(base, frame, window.label, q, n)
 
     wants_first = bool(_FIRST_RE.search(q_intent)) and not _BIGGEST_RE.search(q_intent) and not _SMALLEST_RE.search(q_intent)
     wants_last = bool(_LAST_RE.search(q_intent))
@@ -516,7 +640,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     ask_cats = bool(_CATEGORY_Q_RE.search(q))
     most_q = bool(_MOST_RE.search(q)) or bool(re.search(r'\bmost\s+(?:money|often)\b', q))
 
-    default_window = Period(None, None, 'all time') if (most_q or recipients) else Period(today - timedelta(days=29), today, 'last 30 days')
+    default_window = Period(None, None, 'all time') if (most_q or recipients) else _default_window(frame, today)
     default_label = default_window.label
 
     if ask_cats and (most_q or n or 'categories' in q or 'breakdown' in q):
@@ -533,6 +657,25 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             lines.append(f'{i}. {str(name).title()}: {_kes(row["total"])} ({row["total"] / total * 100:.0f}%, {int(row["count"])} tx)')
         lines.append(f'Total: {_kes(total)}')
         return QAResult('\n'.join(lines), 'categories')
+
+    if _FREQUENT_RE.search(q) and _CONTACTS_RE.search(q) and not recipients:
+        base, kind = _direction_frame(frame, direction, None)
+        base = scoped(_apply_period(base, period or Period(None, None, 'all time')))
+        label = _period_label(period, 'all time')
+        if base.empty:
+            return QAResult(_empty_note(frame, 'transactions', label), 'contacts')
+        grouped = base.groupby('recipient_key').agg(count=('amount', 'size'), out=('amount', lambda c: float(c[base.loc[c.index, 'is_spend']].sum())),
+                                                    inn=('amount', lambda c: float(c[base.loc[c.index, 'is_income']].sum())))
+        top = grouped.sort_values('count', ascending=False).head(n or 5)
+        lines = [f'The people and places you deal with most ({label}):']
+        for i, (key, row) in enumerate(top.iterrows(), start=1):
+            bits = []
+            if row['out']:
+                bits.append(f'sent {_kes(row["out"])}')
+            if row['inn']:
+                bits.append(f'received {_kes(row["inn"])}')
+            lines.append(f'{i}. {_display_name(base, key)}: {int(row["count"])} tx, ' + ' and '.join(bits))
+        return QAResult('\n'.join(lines), 'contacts')
 
     if ask_places and not recipients and (most_q or n or direction == 'in' or 'recipients' in q or 'merchants' in q) and not wants_last and not _COUNT_RE.search(q):
         base, kind = _direction_frame(frame, direction, 'out')
@@ -558,8 +701,9 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
 
     if _COUNT_RE.search(q) and not wants_last:
         base, kind = _direction_frame(frame, direction, None)
-        base = scoped(_apply_period(base, period or Period(today - timedelta(days=29), today, 'last 30 days')))
-        label = _period_label(period, 'last 30 days')
+        count_window = period or (Period(None, None, 'all time') if recipients else _default_window(frame, today))
+        base = scoped(_apply_period(base, count_window))
+        label = count_window.label
         if base.empty:
             return QAResult(_empty_note(frame, 'transactions', label), 'count')
         if _DISTINCT_RE.search(q):
@@ -571,7 +715,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         total = float(base['amount'].sum())
         return QAResult(f'You made {len(base)} {noun}{extra} {_when(label)}, worth {_kes(total)} in total.', 'count')
 
-    if wants_first or wants_last or wants_big or wants_small or (n and not _TOTAL_RE.search(q)) or (
+    amount_list = (min_amount is not None or max_amount is not None) and bool(re.search(r'transactions?|payments?|transfers?', q)) and not _TOTAL_RE.search(q) and not _COUNT_RE.search(q)
+    if wants_first or wants_last or wants_big or wants_small or (n and not _TOTAL_RE.search(q)) or amount_list or (
         _LIST_RE.search(q) and ('transaction' in q or 'payment' in q or 'transfer' in q)
     ):
         default_dir = 'out' if (wants_big or wants_small) else None
@@ -580,7 +725,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         label = _period_label(period, 'your history')
         if base.empty:
             return QAResult(_empty_note(frame, 'matching transactions', label), 'list')
-        count = n or (5 if (_LIST_RE.search(q) and not wants_first) else (3 if (wants_big or wants_small) else 1))
+        count = n or (5 if ((_LIST_RE.search(q) or amount_list) and not wants_first) else (3 if (wants_big or wants_small) else 1))
         if wants_first:
             picked = base.sort_values('timestamp', ascending=True).head(count)
             noun = 'transaction' if len(picked) == 1 else f'{len(picked)} transactions'
@@ -610,7 +755,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
 
     if _AVG_RE.search(q) and not _TOTAL_RE.search(q.replace('how much', '')):
         base, kind = _direction_frame(frame, direction, 'out')
-        window = period or Period(today - timedelta(days=29), today, 'last 30 days')
+        window = period or _default_window(frame, today)
         base = scoped(_apply_period(base, window))
         label = window.label
         if base.empty:
@@ -622,30 +767,33 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         )
         total = float(base['amount'].sum())
         verb = 'receive' if kind == 'in' else 'spend'
+        unit_days, unit = (7, 'week') if re.search(r'\bweek', q) else ((30, 'month') if re.search(r'\bmonth', q) and not re.search(r'\bthis month|last month', q) else (1, 'day'))
+        per_unit = total / days * unit_days
+        lead = _when(label).capitalize()
         return QAResult(
-            f'{_when(label).capitalize() if not _when(label).startswith("in ") else _when(label).capitalize()} you {verb} on average {_kes(total / days)} per day and {_kes(total / len(base))} per transaction '
+            f'{lead} you {verb} on average {_kes(per_unit)} per {unit} and {_kes(total / len(base))} per transaction '
             f'({_tx(len(base))}, {_kes(total)} in total).',
             'average',
         )
 
     if _NET_RE.search(q) and not recipients and not category:
-        base = _apply_period(frame, period or Period(today.replace(day=1), today, 'this month'))
-        label = _period_label(period, 'this month')
-        if base.empty:
-            return QAResult(_empty_note(frame, 'transactions', label), 'net')
-        income = float(base.loc[base['is_income'], 'amount'].sum())
-        spent = float(base.loc[base['is_spend'], 'amount'].sum())
-        net = income - spent
-        sign = 'ahead' if net >= 0 else 'behind'
-        return QAResult(f'For {label} you received {_kes(income)} and spent {_kes(spent)}, so you are {_kes(abs(net))} {sign}.', 'net')
+        return _net_text(frame, period, today)
+
+    if _ADVICE_RE.search(q) and not recipients and not category and period is None and not _TOTAL_RE.search(q):
+        return None
 
     money_words = direction is not None or bool(_TOTAL_RE.search(q)) or bool(_SPEND_WORDS & set(tokens)) or bool(_INCOME_WORDS & set(tokens)) or bool(category) or bool(recipients)
     if money_words:
-        default_period = Period(today - timedelta(days=29), today, 'last 30 days')
+        default_period = _default_window(frame, today)
         window = period or (Period(None, None, 'all time') if recipients else default_period)
         base, kind = _direction_frame(frame, direction, 'out' if not recipients else None)
         base = scoped(_apply_period(base, window))
         label = window.label
+        earlier = ''
+        if base.empty and period is None and not window.is_all_time:
+            everything = scoped(_direction_frame(frame, direction, 'out' if not recipients else None)[0])
+            if not everything.empty:
+                base, label, earlier = everything, 'all time', f'Nothing in the {window.label}, so here is all time.'
         if base.empty:
             return QAResult(_empty_note(frame, 'matching transactions', label), 'total')
         total = float(base['amount'].sum())
@@ -668,6 +816,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             lines.append(f'(Combined across {base["recipient_key"].nunique()} recipients matching "{recipient_term}".)')
         last = base.sort_values('timestamp').iloc[-1]
         lines.append(f'Latest: {_tx_line(last)}')
+        if earlier:
+            lines.insert(0, earlier)
         return QAResult('\n'.join(lines), 'total')
 
     return None

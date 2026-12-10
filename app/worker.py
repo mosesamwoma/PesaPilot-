@@ -97,7 +97,7 @@ def _empty_day_text(analyzer) -> str:
         stamp = last['timestamp'].strftime('%d %b, %H:%M')
         lines.append(f'Latest balance: KES {float(last["balance"]):,.2f} (as of {stamp}).')
     lines.append(
-        'To bring me up to date, upload a newer SMS backup with "upload" or paste new M-Pesa messages here. '
+        'If you expected some, open the PesaSync app once so it can catch up. '
         'Send "daily off" to stop these.'
     )
     return '\n'.join(lines)

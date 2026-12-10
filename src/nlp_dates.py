@@ -51,6 +51,15 @@ _MONTH_YEAR_RE = re.compile(r'\b(' + _MONTH_ALT + r')\b[\s,]*(\d{4})\b')
 _MONTH_NAME_RE = re.compile(r'\b(' + _MONTH_ALT + r')\b')
 _MAY_CONTEXT_RE = re.compile(r'\b(?:in|for|during|of|last|this|since|from|until|to)\s+may\b|\bmay\s+\d{4}\b|\bmay\s*(?:to|-|–)\s')
 _YEAR_RE = re.compile(r'\b(20\d{2})\b')
+_ORD = r'(?:st|nd|rd|th)?'
+_DAY = r'(?<![\d,.])(\d{1,2})' + _ORD
+_DAY_RANGE_RE = re.compile(
+    r'\b' + _DAY + r'\s*(' + _MONTH_ALT + r')?\s*(?:to|until|through|and|-|–)\s*' + _DAY + r'\s+(?:of\s+)?(' + _MONTH_ALT + r')\b(?:[\s,]*(20\d{2}))?')
+_DAY_MONTH_RE = re.compile(r'\b' + _DAY + r'\s+(?:of\s+)?(' + _MONTH_ALT + r')\b(?:[\s,]*(20\d{2}))?(?!\d)')
+_MONTH_DAY_RE = re.compile(r'\b(' + _MONTH_ALT + r')\s+' + _DAY + r'\b(?!\s*\d)(?:[\s,]*(20\d{2}))?')
+_DMY_SINGLE_RE = re.compile(r'(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(?![\d/])')
+_WEEKDAYS = {'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3, 'friday': 4, 'saturday': 5, 'sunday': 6}
+_LAST_WEEKDAY_RE = re.compile(r'\b(?:last|previous)\s+(' + '|'.join(_WEEKDAYS) + r')\b')
 
 
 def _to_int(token: str) -> int:
@@ -132,6 +141,54 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
         single = _safe_date(int(m[1]), int(m[2]), int(m[3]))
         if single:
             return Period(single, single, _label(single, single))
+
+    m = _DMY_SINGLE_RE.search(q)
+    if m:
+        year = int(m[3]) + (2000 if len(m[3]) == 2 else 0)
+        single = _safe_date(year, int(m[2]), int(m[1]))
+        if single:
+            return Period(single, single, _label(single, single))
+
+    m = _DAY_RANGE_RE.search(q)
+    if m and not (m[4] == 'may' and not _MAY_CONTEXT_RE.search(q) and not re.search(r'\d\s*(?:st|nd|rd|th)?\s*may\b', q)):
+        month2 = _MONTHS[m[4]]
+        month1 = _MONTHS[m[2]] if m[2] else month2
+        year = int(m[5]) if m[5] else _recent_month_year(month2, today)
+        start = _safe_date(year if month1 <= month2 else year - 1, month1, int(m[1]))
+        end = _safe_date(year, month2, int(m[3]))
+        if start and end and start <= end:
+            return Period(start, min(end, today), _label(start, end))
+    for pattern, order in ((_DAY_MONTH_RE, 'dm'), (_MONTH_DAY_RE, 'md')):
+        m = pattern.search(q)
+        if not m:
+            continue
+        if order == 'dm':
+            day, month_name, year_text = int(m[1]), m[2], m[3]
+        else:
+            month_name, day, year_text = m[1], int(m[2]), m[3]
+        if month_name == 'may' and order == 'md' and not _MAY_CONTEXT_RE.search(q) and not re.search(r'\bmay\s+\d', q):
+            continue
+        month = _MONTHS[month_name]
+        year = int(year_text) if year_text else _recent_month_year(month, today)
+        single = _safe_date(year, month, day)
+        if single and single > today and not year_text:
+            single = _safe_date(year - 1, month, day)
+        if single:
+            return Period(single, single, _label(single, single))
+
+    m = _LAST_WEEKDAY_RE.search(q)
+    if m:
+        target = _WEEKDAYS[m[1]]
+        back = (today.weekday() - target) % 7 or 7
+        day = today - timedelta(days=back)
+        return Period(day, day, day.strftime('%A %d %b %Y'))
+    if re.search(r'\blast weekend\b|\bprevious weekend\b', q):
+        since_saturday = (today.weekday() - 5) % 7
+        start = today - timedelta(days=since_saturday + (7 if today.weekday() >= 5 else 0))
+        return Period(start, start + timedelta(days=1), 'last weekend')
+    if re.search(r'\bthis weekend\b', q) and today.weekday() >= 5:
+        start = today - timedelta(days=today.weekday() - 5)
+        return Period(start, today, 'this weekend')
 
     if re.search(r'\bday before yesterday\b', q):
         day = today - timedelta(days=2)

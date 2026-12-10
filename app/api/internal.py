@@ -31,6 +31,7 @@ from src.chat_common import (
     daily_summary_text,
     detect_intent,
     help_text,
+    parse_category_command,
     parse_set_budget,
     period_summary_text,
 )
@@ -56,12 +57,8 @@ MAX_IMAGE_BYTES = 1_500_000
 
 PIN_RE = re.compile(r'^\d{4,12}$')
 CODE_RE = re.compile(r'^[A-Za-z0-9_-]{8,128}$')
-MANUAL_RE = re.compile(r'^\s*(\d{4,12})\s*[-\u2013\u2014]\s*([A-Za-z0-9]{10}\b.*)$', re.DOTALL)
 PIN_DASH_RE = re.compile(r'^\s*\d{4,12}\s*[-\u2013\u2014]')
-RAW_SMS_RE = re.compile(r'^\s*[A-Z0-9]{10}\s+Confirmed\b')
-SMS_SPLIT_RE = re.compile(r'(?=(?<![A-Za-z0-9])[A-Z0-9]{10}\s+Confirmed\b)')
-MAX_PASTED_SMS = 20
-PENDING_SMS_CHARS = 640
+RAW_SMS_RE = re.compile(r'^\W*(?:Congratulations\W+)?[A-Z0-9]{10}\s+Confirmed\b', re.IGNORECASE)
 TOGGLE_RE = re.compile(r'^(daily|weekly|monthly)\s+(on|off)$')
 UNLINK_RE = re.compile(r'^unlink(?:\s+(all|\d{1,2}))?$')
 DEVICE_CODE_TTL = 600
@@ -159,8 +156,7 @@ def _welcome_text() -> str:
         '2. Open the app and allow SMS access.\n'
         '3. Send "link" here, enter your PIN, and type the code I give you into the app.\n'
         'That is the only setup. New M-Pesa messages then arrive on their own, and a short summary comes every '
-        'night at 10 PM (send "daily off" to stop it). On an iPhone, paste each M-Pesa message here instead. '
-        'Send "help" for everything else.'
+        'night at 10 PM (send "daily off" to stop it). Send "help" for everything else.'
     )
 
 
@@ -169,15 +165,22 @@ def _need_data_text() -> str:
         'I can answer once your phone is connected.\n'
         f'1. {_app_line()}\n'
         '2. Open the app and allow SMS access.\n'
-        '3. Send "link" here and type the code into the app.\n'
-        'On an iPhone, paste an M-Pesa message here and unlock with your PIN.'
+        '3. Send "link" here and type the code into the app.'
     )
 
 
 def _retired_upload_text() -> str:
     return (
-        'Uploading a backup file is no longer needed. The PesaSync app sends your M-Pesa messages by itself: '
+        'Uploading a backup file is not needed. The PesaSync app sends your M-Pesa messages by itself: '
         f'{_app_line()} Then send "link" here to connect it.'
+    )
+
+
+def _no_paste_text() -> str:
+    return (
+        'I do not take pasted M-Pesa messages. The PesaSync app on your phone sends every new message by itself, '
+        'so there is nothing to type. If you included your PIN in that message, please delete it from this chat. '
+        'To connect the app, send "link".'
     )
 
 
@@ -187,13 +190,6 @@ def _data_gate(db, uid: str, row: Dict) -> Optional[Reply]:
     if db.transaction_count(uid) > 0:
         return None
     return [_need_data_text()]
-
-
-def _usage_text() -> str:
-    return (
-        'To add a transaction, paste the full M-Pesa message here and unlock with your PIN when asked. '
-        'With the PesaSync app connected you never need to: new messages arrive on their own.'
-    )
 
 
 def _normalize(result: Reply) -> Out:
@@ -337,8 +333,6 @@ def _run_protected(db, uid: str, command: str) -> Reply:
     stripped = command.strip()
     if stripped.startswith('ask:'):
         return _answer_question(uid, sanitize_for_prompt(stripped[4:], 500))
-    if stripped.startswith('save:'):
-        return _save_pasted(uid, stripped[5:])
     if stripped == 'link':
         return _issue_device_code(db, uid)
     if stripped.startswith('unlink:'):
@@ -356,95 +350,14 @@ def _run_protected(db, uid: str, command: str) -> Reply:
     return ['Unknown command. Send "help" for the list.']
 
 
-def _split_sms(text: str) -> List[str]:
-    return [part.strip() for part in SMS_SPLIT_RE.split(text) if part.strip()][:MAX_PASTED_SMS]
-
-
-def _save_pasted(uid: str, text: str) -> List[str]:
-    messages = _split_sms(text)
-    if not messages:
-        return ['I could not find an M-Pesa message in that text.']
-    analyzer = analyzer_for(uid, 'pp_worker')
-    if len(messages) == 1:
-        outcome = analyzer.parse_and_insert_sms(messages[0])
-        audit(uid, 'sms_paste', {'count': 1, 'saved': bool(outcome.get('success'))}, role='pp_worker')
-        return [_clip(outcome.get('summary') or outcome.get('error') or 'Could not save that message.')]
-    saved = duplicate = failed = 0
-    for message in messages:
-        outcome = analyzer.parse_and_insert_sms(message)
-        if outcome.get('success'):
-            saved += 1
-        elif outcome.get('error') == 'duplicate':
-            duplicate += 1
-        else:
-            failed += 1
-    audit(uid, 'sms_paste', {'count': len(messages), 'saved': saved}, role='pp_worker')
-    parts = [f'Saved {saved} new transaction' + ('' if saved == 1 else 's') + '.']
-    if duplicate:
-        parts.append(f'{duplicate} already recorded.')
-    if failed:
-        parts.append(f'{failed} could not be read.')
-    return [' '.join(parts)]
-
-
-def _paste_entry(db, uid: str, row: Dict, text: str) -> Reply:
-    blocked = _data_gate(db, uid, row)
-    if blocked is not None:
-        return blocked
-    if row.get('pin_locked'):
-        return ['Too many wrong PIN attempts. Try again later.']
-    messages = _split_sms(text)
-    if not messages:
-        return ['I could not find an M-Pesa message in that text.']
-    if row.get('pin_verified'):
-        return _save_pasted(uid, text)
-    kept: List[str] = []
-    size = 0
-    for message in messages:
-        if size + len(message) + 1 > PENDING_SMS_CHARS:
-            break
-        kept.append(message)
-        size += len(message) + 1
-    if not kept:
-        return ['That message is too long. Paste one M-Pesa message at a time.']
-    db.set_pending_command(uid, 'auth:save:' + '\n'.join(kept), PENDING_MINUTES)
-    note = '' if len(kept) == len(messages) else f' Only the first {len(kept)} will be saved; paste the rest afterwards.'
-    return [f'To save {"this message" if len(kept) == 1 else f"these {len(kept)} messages"}, send your 4-12 digit PIN, or "cancel".{note}']
-
-
-def _manual_entry(db, uid: str, row: Dict, pin: str, sms: str) -> List[str]:
-    if row.get('pin_locked'):
-        return ['Too many wrong PIN attempts. Try again later.']
-    ok = verify_pin(pin, row.get('pin_hash'))
-    result = db.record_pin_attempt(uid, ok, extend=False)
-    if result == 'locked':
-        return ['Too many wrong PIN attempts. Try again later.']
-    if result != 'ok':
-        return ['Incorrect PIN. Nothing was saved.']
-    outcome = analyzer_for(uid, 'pp_worker').parse_and_insert_sms(sms)
-    audit(uid, 'manual_entry', {'saved': bool(outcome.get('success'))}, role='pp_worker')
-    text = outcome.get('summary') or outcome.get('error') or 'Could not save that SMS.'
-    if outcome.get('success'):
-        text += '\n\nFor safety, delete your message from this chat: it contains your PIN.'
-    return [_clip(text)]
-
-
 def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     text = sanitize_for_prompt(raw_text, 2000)
     stripped = text.strip()
     lowered = stripped.lower()
     pending = str(row.get('pending_command') or '')
 
-    manual = MANUAL_RE.match(sanitize_multiline(raw_text, 2000))
-    if manual:
-        blocked = _data_gate(db, uid, row)
-        if blocked is not None:
-            return blocked
-        return _manual_entry(db, uid, row, manual.group(1), manual.group(2))
-    if PIN_DASH_RE.match(stripped):
-        return [_usage_text()]
-    if RAW_SMS_RE.match(sanitize_multiline(raw_text, 2000)):
-        return _paste_entry(db, uid, row, sanitize_multiline(raw_text, 2000))
+    if PIN_DASH_RE.match(stripped) or RAW_SMS_RE.match(sanitize_multiline(raw_text, 2000)):
+        return [_no_paste_text()]
 
     if row.get('delete_pending'):
         if stripped.upper() == 'DELETE':
@@ -534,6 +447,10 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if blocked is not None:
         return blocked
     analyzer = analyzer_for(uid, 'pp_worker')
+    if intent == 'categorize':
+        reply = analyzer.apply_category_command(stripped)
+        audit(uid, 'category_rule', {'action': (parse_category_command(stripped) or {}).get('action')}, role='pp_worker')
+        return [_clip(reply)]
     if lowered.startswith('set budget'):
         parsed, error = parse_set_budget(stripped)
         if error or not parsed:

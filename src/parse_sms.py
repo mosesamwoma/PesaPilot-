@@ -1,10 +1,7 @@
 import re
 import logging
 from datetime import datetime, timedelta
-from typing import Dict, Optional
-
-import pandas as pd
-from lxml import etree
+from typing import Optional
 
 from src.timeutil import from_epoch_ms, now_nairobi
 
@@ -13,26 +10,30 @@ logger = logging.getLogger(__name__)
 
 class MpesaParser:
     MERCHANT_CATEGORIES = {
-        'food': ['java', 'kfc', 'naivas', 'quickmart', 'carrefour', 'food', 'restaurant', 'cafe', 'pizza',
-                 'burger', 'chicken', 'bakery', 'grocery', 'groceries', 'butchery', 'eatery', 'hotel', 'kibanda',
-                 'juice', 'coffee', 'snacks', 'kiosk', 'nyama', 'choma', 'chips', 'mama mboga', 'foodcourt'],
-        'transport': ['uber', 'bolt', 'little', 'taxi', 'matatu', 'bus', 'fuel', 'petrol', 'shell', 'total',
-                      'kenol', 'rubis', 'sgr', 'coach', 'railway', 'railways', 'cab', 'swvl', 'tuktuk'],
-        'utilities': ['kplc', 'kenya power', 'water', 'safaricom', 'airtel', 'telkom', 'internet', 'dstv',
-                      'gotv', 'zuku', 'wifi', 'wireless', 'networks', 'airtime', 'bundles', 'tunukiwa'],
+        'food': ['java', 'kfc', 'naivas', 'quickmart', 'carrefour', 'food', 'foods', 'restaurant', 'cafe', 'cafeteria',
+                 'canteen', 'pizza', 'burger', 'chicken', 'bakery', 'bakers', 'grocery', 'groceries', 'butchery',
+                 'butcher', 'eatery', 'hotel', 'kibanda', 'juice', 'coffee', 'snacks', 'kiosk', 'nyama', 'choma',
+                 'chips', 'mama mboga', 'mboga', 'mandazi', 'foodcourt', 'dairy', 'milk', 'vegetables', 'fruits',
+                 'cereals', 'fish'],
+        'transport': ['uber', 'bolt', 'little', 'taxi', 'matatu', 'bus', 'fuel', 'petrol', 'petroleum', 'shell',
+                      'total', 'kenol', 'rubis', 'oilibya', 'sgr', 'coach', 'railway', 'railways', 'cab', 'cabs',
+                      'swvl', 'tuktuk', 'boda', 'bodaboda', 'parking', 'ntsa'],
+        'utilities': ['kplc', 'kenya power', 'water', 'safaricom', 'airtel', 'telkom', 'internet', 'dstv', 'gotv',
+                      'zuku', 'wifi', 'wireless', 'networks', 'airtime', 'bundles', 'tunukiwa', 'startimes',
+                      'faiba', 'prepaid', 'token'],
         'banking': ['equity', 'kcb', 'cooperative', 'absa', 'ncba', 'dtb', 'stanbic', 'bank', 'atm', 'loan',
-                    'fuliza', 'mshwari', 'm-shwari', 'im bank'],
+                    'mshwari', 'm-shwari', 'im bank'],
         'shopping': ['jumia', 'kilimall', 'supermarket', 'mall', 'shop', 'store', 'market', 'wholesale',
-                     'retail', 'boutique', 'hardware'],
+                     'retail', 'boutique', 'hardware', 'electronics', 'agrovet', 'fashion', 'shoes', 'stationery'],
         'health': ['pharmacy', 'hospital', 'clinic', 'chemist', 'doctor', 'medical', 'health', 'dental', 'dentist',
-                   'optical', 'laboratory', 'nhif', 'sha'],
+                   'optical', 'laboratory', 'nhif', 'sha', 'dispensary', 'nursing', 'diagnostic', 'diagnostics'],
         'grooming': ['salon', 'barber', 'barbershop', 'kinyozi', 'spa', 'beauty', 'nails', 'cosmetics'],
         'housing': ['rent', 'landlord', 'apartments', 'estate', 'caretaker', 'property'],
         'education': ['school', 'university', 'college', 'fees', 'unilink', 'smep', 'student', 'students',
-                      'academy', 'helb'],
+                      'academy', 'helb', 'knec', 'polytechnic', 'nursery', 'kindergarten'],
         'entertainment': ['cinema', 'netflix', 'spotify', 'showmax', 'game', 'bar', 'club', 'efootball',
                           'playstation', 'steam', 'betika', 'sportpesa', 'odibets', 'mozzart', 'betway',
-                          '1xbet', 'playstore'],
+                          '1xbet', 'playstore', 'sportybet', 'lotto', 'shisha'],
         'savings': ['sacco', 'chama', 'savings', 'investment', 'shares', 'mmf', 'ziidi'],
         'business': ['till', 'lipa na mpesa', 'paybill', 'buy goods', 'pochi la biashara', 'pochi'],
     }
@@ -43,7 +44,7 @@ class MpesaParser:
         'betika', 'sportpesa', 'odibets', 'mozzart', 'betway', 'playstore',
         'java', 'kfc', 'naivas', 'quickmart', 'carrefour', 'kplc', 'safaricom', 'airtel', 'telkom', 'wifi',
         'jumia', 'kilimall', 'pharmacy', 'hospital', 'netflix', 'spotify', 'showmax', 'efootball', 'sacco',
-        'equity', 'mshwari', 'fuliza', 'supermarket', 'wholesale', 'butchery', 'dstv', 'gotv', 'zuku',
+        'equity', 'mshwari', 'supermarket', 'wholesale', 'butchery', 'dstv', 'gotv', 'zuku',
         'playstation',
     })
 
@@ -92,9 +93,13 @@ class MpesaParser:
     )
     _TX_HEADER_RE = re.compile(r'^\W*(?:(?i:congratulations)\W+)?([A-Z0-9]{10})\s+(?i:confirmed)\b')
     _REVERSAL_RE = re.compile(r'reversal of transaction|has been reversed|successfully reversed', re.IGNORECASE)
-    _MANUAL_PREFIX_RE = re.compile(r'^\s*\d{3,8}\s*-\s*')
 
     _MPESA_SENDERS = frozenset({'mpesa', 'mpesajumbe'})
+
+    @classmethod
+    def is_mpesa_sender(cls, address) -> bool:
+        return re.sub(r'[^a-z]', '', str(address or '').lower()) in cls._MPESA_SENDERS
+
     _JUMBE_RE = re.compile(r'\bJumbeID\b|\bYou sent\s*:', re.IGNORECASE)
     _JUMBE_RECIPIENT_RE = re.compile(
         r'(?:Paid to|Sent to|Received from|From)\s*:\s*(.+?)\s*(?:\r?\n|$)', re.IGNORECASE,
@@ -102,52 +107,6 @@ class MpesaParser:
     _ISO_BODY_DATE_RE = re.compile(
         r'(\d{4})-(\d{2})-(\d{2})\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?', re.IGNORECASE,
     )
-
-    def parse_xml_to_csv(self, xml_path: str, output_path: Optional[str] = None) -> pd.DataFrame:
-        logger.info(f"Parsing XML: {xml_path}")
-        transactions = []
-
-        context = etree.iterparse(
-            xml_path, events=('end',), tag='sms', recover=True,
-            resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False,
-        )
-        for _, elem in context:
-            try:
-                if self._is_inbound_mpesa(elem):
-                    tx = self._parse_sms(elem)
-                    if tx:
-                        transactions.append(tx)
-            finally:
-                elem.clear()
-                while elem.getprevious() is not None:
-                    parent = elem.getparent()
-                    if parent is None:
-                        break
-                    del parent[0]
-
-        df = pd.DataFrame(transactions)
-        if df.empty:
-            logger.warning("No M-Pesa transactions found.")
-            return df
-
-        df['_has_balance'] = df['balance'].notna()
-        df = df.sort_values('_has_balance', ascending=False, kind='stable')
-        df = df.drop_duplicates(subset=['transaction_id'], keep='first').drop(columns='_has_balance')
-        df = df.sort_values('timestamp', ascending=False).reset_index(drop=True)
-
-        if output_path:
-            df.to_csv(output_path, index=False)
-            logger.info(f"Saved {len(df)} transactions to {output_path}")
-
-        return df
-
-    def _is_inbound_mpesa(self, elem) -> bool:
-        sender = re.sub(r'[^a-z]', '', (elem.get('address') or '').lower())
-        if sender not in self._MPESA_SENDERS:
-            return False
-        if (elem.get('type') or '1') != '1':
-            return False
-        return self._is_mpesa(elem.get('body') or '')
 
     def _is_mpesa(self, body: str) -> bool:
         return bool(re.search(r'M-PESA|MPESA|Ksh|KSh', body or '', re.IGNORECASE))
@@ -181,45 +140,21 @@ class MpesaParser:
             'body': body,
         }
 
-    def _parse_sms(self, elem) -> Optional[dict]:
-        body = elem.get('body') or ''
-        raw_date = elem.get('date') or ''
-        readable_date = elem.get('readable_date') or ''
-
+    def parse_message(self, body: str, received_ms: Optional[int] = None) -> Optional[dict]:
         try:
+            body = (body or '').strip()
             record = self._build_record(body)
-            if record is None:
+            if record is None or record['transaction_id'] is None:
                 return None
-            if record['transaction_id'] is None:
-                logger.debug('Skipping SMS with no transaction ID')
-                return None
-
-            timestamp = self._parse_timestamp(raw_date, readable_date, body)
-            record.update({
-                'timestamp': timestamp,
-                'readable_date': readable_date,
-                'raw_date': raw_date,
-            })
-            return record
-        except Exception as e:
-            logger.debug("Failed to parse SMS (%s)", type(e).__name__)
-            return None
-
-    def _parse_sms_text(self, body: str) -> Optional[dict]:
-        try:
-            body = self._MANUAL_PREFIX_RE.sub('', body or '', count=1).strip()
-            record = self._build_record(body)
-            if record is None:
-                return None
-
             now = now_nairobi()
-            timestamp = self._body_datetime(body) or now
+            in_body = self._body_datetime(body)
+            received = from_epoch_ms(received_ms) if received_ms else None
+            if received is not None:
+                timestamp = in_body if (in_body is not None and abs(received - in_body) > timedelta(minutes=10)) else received
+            else:
+                timestamp = in_body or now
             if timestamp > now + timedelta(days=1):
                 timestamp = now
-
-            if record['transaction_id'] is None:
-                return None
-
             record.update({
                 'timestamp': timestamp.isoformat(),
                 'readable_date': timestamp.strftime('%d/%m/%Y %H:%M:%S'),
@@ -227,7 +162,7 @@ class MpesaParser:
             })
             return record
         except Exception as e:
-            logger.error("Parse error (%s)", type(e).__name__)
+            logger.debug("Parse error (%s)", type(e).__name__)
             return None
 
     def _extract_amount(self, body: str) -> Optional[float]:
@@ -392,33 +327,3 @@ class MpesaParser:
             return datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
         except ValueError:
             return None
-
-    def _parse_timestamp(self, raw_date: str, readable_date: str, body: str = '') -> datetime:
-        received = from_epoch_ms(raw_date) if raw_date and raw_date.isdigit() else None
-        in_body = self._body_datetime(body)
-
-        if received is not None:
-            if in_body is not None and abs(received - in_body) > timedelta(minutes=10):
-                return in_body
-            return received
-        if in_body is not None:
-            return in_body
-
-        formats = ['%d %b %Y %H:%M:%S', '%d/%m/%Y %H:%M:%S', '%Y-%m-%d %H:%M:%S',
-                   '%d-%m-%Y %H:%M:%S', '%b %d, %Y %I:%M:%S %p']
-        for fmt in formats:
-            try:
-                return datetime.strptime(readable_date, fmt)
-            except (TypeError, ValueError):
-                continue
-        return now_nairobi()
-
-    def summarize(self, df: pd.DataFrame) -> Dict:
-        if df is None or df.empty:
-            return {'transactions': 0}
-        return {
-            'transactions': int(len(df)),
-            'first': str(df['timestamp'].min()),
-            'last': str(df['timestamp'].max()),
-            'by_type': df['type'].value_counts().to_dict(),
-        }

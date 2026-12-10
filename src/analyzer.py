@@ -10,7 +10,6 @@ import pandas as pd
 from src.chat_common import normalize_category
 from src.database import PostgresDB
 from src.groq_client import GroqClient
-from src.parse_sms import MpesaParser
 from src.security import sanitize_for_prompt
 from src.sql_guard import is_safe_select_sql
 from src import forecasting
@@ -243,7 +242,8 @@ class MpesaAnalyzer:
             sql = ''
             results = None
             feedback = ''
-            for attempt in range(MAX_SQL_ATTEMPTS):
+            sql_attempts = MAX_SQL_ATTEMPTS if getattr(self.db, 'supports_sql', True) else 0
+            for attempt in range(sql_attempts):
                 sql = self.groq.generate_sql(question, schema, days=days, row_limit=row_limit, feedback=feedback)
                 logger.info("Generated SQL (attempt %s)", attempt + 1)
                 if not sql:
@@ -499,74 +499,52 @@ class MpesaAnalyzer:
         from src import chart_generator
         return chart_generator.generate_dynamic_chart(self, description, dark=dark, commentary=commentary)
 
-    def parse_and_insert_sms(self, sms_content: str) -> Dict:
-        parser = MpesaParser()
-        tx = parser._parse_sms_text(sms_content)
+    def apply_category_command(self, text: str) -> str:
+        from src.category_rules import match_recipients, resolve_category
+        from src.chat_common import parse_category_command
 
-        if not tx:
-            return {'success': False, 'error': 'Could not parse SMS — unrecognised format'}
-
-        tx_id = tx.get('transaction_id')
-        if not tx_id:
-            return {'success': False, 'error': 'No transaction ID found in SMS'}
-
-        if self.db.transaction_exists(tx_id):
-            return {
-                'success': False,
-                'error': 'duplicate',
-                'summary': f"ℹ️ Transaction {tx_id} is already recorded.",
-            }
-
-        df = pd.DataFrame([tx])
-        inserted = self.db.insert_transactions(df, overwrite=False)
-        self.clear_cache()
-        self.groq.invalidate_cache()
-        forecasting.invalidate_cache()
-
-        if inserted == 0:
-            return {'success': False, 'error': 'Could not save transaction to the database'}
-
-        tx_type = tx.get('type', 'debit')
-        amount = tx.get('amount', 0) or 0
-        recipient = tx.get('recipient', 'Unknown')
-        balance = tx.get('balance')
-        category = tx.get('merchant_category') or 'other'
-        cost = tx.get('transaction_cost') or 0
-        balance_line = (
-            f"Balance: KES {balance:,.2f}\n" if balance is not None
-            else "Balance: not shown in this SMS\n"
+        command = parse_category_command(text)
+        if command is None:
+            return 'Try: categorize Adan as food'
+        frame = self.get_frame()
+        if command['action'] == 'list':
+            rules = self.db.get_category_rules() if hasattr(self.db, 'get_category_rules') else {}
+            if not rules:
+                return 'You have not fixed any categories yet. Try: categorize Adan as food'
+            by_cat: Dict[str, List[str]] = {}
+            for key, cat in sorted(rules.items()):
+                by_cat.setdefault(cat, []).append(key.title())
+            lines = [f'You have fixed {len(rules)} recipient(s):']
+            for cat, names in sorted(by_cat.items()):
+                shown = ', '.join(names[:8]) + (f' and {len(names) - 8} more' if len(names) > 8 else '')
+                lines.append(f'- {cat.title()}: {shown}')
+            lines.append('Undo one with: uncategorize <name>')
+            return '\n'.join(lines)
+        if frame.empty:
+            return 'I have no transactions yet, so there is nothing to categorize.'
+        keys = match_recipients(frame, command['target'])
+        if not keys:
+            return f'I could not find anyone matching "{command["target"][:40]}" in your history. Check the spelling, or try "top 5 places I spend on".'
+        names = [str(frame.loc[frame['recipient_key'] == k, 'recipient'].mode().iloc[0]) for k in keys[:5]]
+        shown = ', '.join(names) + (f' and {len(keys) - 5} more' if len(keys) > 5 else '')
+        count = int(frame['recipient_key'].isin(keys).sum())
+        if command['action'] == 'reset':
+            self.db.remove_category_rules(keys)
+            self.invalidate_caches()
+            return f'Done. {count} transaction{"" if count == 1 else "s"} with {shown} went back to the automatic category.'
+        category, is_new, problem = resolve_category(command['category'])
+        if category is None:
+            return problem or 'I could not understand that category.'
+        self.db.set_category_rules(keys, category)
+        self.invalidate_caches()
+        tail = ' It is a new category of yours.' if is_new else ''
+        more = '' if len(keys) == 1 else f' I matched {len(keys)} names, so say a longer name if you meant only one.'
+        return (
+            f'Done. {count} transaction{"" if count == 1 else "s"} with {shown} now count as {category.title()}.{tail}{more}\n'
+            'Charts, budgets and answers use it from now on, including new payments to the same name.'
         )
 
-        if tx_type == 'credit':
-            summary = (
-                f"Money in KES {amount:,.2f}\n"
-                f"From: {recipient}\n"
-                f"{balance_line}"
-                f"Transaction ID: {tx_id}"
-            )
-        else:
-            verb = {
-                'withdrawal': 'Withdrew', 'airtime': 'Bought airtime for', 'debit': 'Debited',
-            }.get(tx_type, 'Paid')
-            summary = (
-                f"{verb} KES {amount:,.2f}\n"
-                f"To: {recipient}\n"
-                f"Category: {category.title()}\n"
-                f"Fee: KES {cost:,.2f}\n"
-                f"{balance_line}"
-                f"Transaction ID: {tx_id}"
-            )
-
-        return {'success': True, 'summary': summary, 'transaction': tx}
-
-    def load_transactions(self, xml_path: str, csv_output: Optional[str] = None) -> int:
-        parser = MpesaParser()
-        df = parser.parse_xml_to_csv(xml_path, output_path=csv_output)
-        if df.empty:
-            logger.warning("No transactions to load")
-            return 0
-        count = self.db.insert_transactions(df)
+    def invalidate_caches(self) -> None:
         self.clear_cache()
         self.groq.invalidate_cache()
         forecasting.invalidate_cache()
-        return count

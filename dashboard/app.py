@@ -21,7 +21,10 @@ from src import assistant, chart_generator, insights as insight_engine
 from src.analyzer import MpesaAnalyzer
 from src.chart_types import RENDERERS
 from src.chat_common import clean_response
+from src import phone_csv
 from src.parse_sms import MpesaParser
+from src.category_rules import resolve_category
+from src.database import LocalFileDB
 from src.security import install_log_redaction
 
 logging.basicConfig(level=logging.INFO)
@@ -103,7 +106,9 @@ CUSTOM_DAYS_MIN = 1
 CUSTOM_DAYS_MAX = 1095
 CUSTOM_DAYS_DEFAULT = 10
 MAX_CHAT_HISTORY = 30
-PAGES = ["Dashboard", "Smart Insights", "Chart Studio", "Forecast", "Budgets", "Ask AI", "Transactions", "Anomalies"]
+PAGES = ["Dashboard", "Smart Insights", "Fees", "Chart Studio", "Forecast", "Budgets", "Categories", "Ask AI", "Transactions", "Anomalies"]
+DATA_DIR = os.path.abspath(os.getenv('DASHBOARD_DATA_DIR', '').strip() or os.path.join(_PROJECT_ROOT, 'data', 'raw'))
+STATE_DIR = os.path.abspath(os.getenv('DASHBOARD_STATE_DIR', '').strip() or os.path.join(_PROJECT_ROOT, 'data', 'processed'))
 
 
 def refuse_to_run_on_a_server() -> None:
@@ -113,9 +118,8 @@ def refuse_to_run_on_a_server() -> None:
         return
     st.title("PesaPilot")
     st.error(
-        "The dashboard is for your own computer only. It must never run on a server or inside Docker. "
-        "Run it on your laptop and point POSTGRES_HOST at your database through an SSH tunnel "
-        "(ssh -L 5432:127.0.0.1:5432 user@your-server)."
+        "The dashboard is for your own computer only. It must never run on a server or inside Docker, "
+        "because it reads your private M-Pesa export. Run it on your laptop."
     )
     st.stop()
 
@@ -126,24 +130,25 @@ def period_label(days: Optional[int]) -> str:
     return f"Last {days} day" if days == 1 else f"Last {days} days"
 
 
-@st.cache_resource
-def get_analyzer() -> MpesaAnalyzer:
-    xml_path = os.getenv('DASHBOARD_XML', '').strip()
-    if xml_path:
-        from src.database import LocalFileDB
+@st.cache_resource(show_spinner="Reading your M-Pesa export...")
+def _load_analyzer(signature: str) -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
+    frame, report = phone_csv.load_folder(DATA_DIR)
+    rows = frame.to_dict(orient='records') if not frame.empty else []
+    return MpesaAnalyzer(db=LocalFileDB(rows, state_dir=STATE_DIR)), report
 
-        rows = MpesaParser().parse_xml_to_csv(xml_path).to_dict(orient='records')
-        return MpesaAnalyzer(db=LocalFileDB(rows))
-    user_id = os.getenv('DASHBOARD_USER_ID', '').strip()
-    if user_id:
-        from app.config import database
 
-        return MpesaAnalyzer(db=database('pp_worker').for_user(user_id), user_id=user_id)
-    st.error(
-        "Set DASHBOARD_USER_ID to a user id from `venv/bin/python scripts/admin.py users` "
-        "(with the database reachable and the PP_* secrets in .env), or set DASHBOARD_XML to an "
-        "SMS Backup & Restore export to explore it offline."
+def get_analyzer() -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
+    return _load_analyzer(phone_csv.data_signature(DATA_DIR))
+
+
+def explain_no_data(report: phone_csv.LoadReport) -> None:
+    st.title("PesaPilot")
+    st.info(
+        "No M-Pesa data yet. On your phone open the PesaSync app and tap **Export M-Pesa CSV**, then copy the file "
+        f"into `{DATA_DIR}` on this computer and press **Refresh data** in the sidebar."
     )
+    for problem in report.problems:
+        st.warning(problem)
     st.stop()
 
 
@@ -397,7 +402,7 @@ def page_insights(analyzer: MpesaAnalyzer) -> None:
     st.caption("Computed from your whole M-Pesa history: no guesses, every number is traceable to your transactions.")
     frame = analyzer.get_frame()
     if frame.empty:
-        st.info("No transactions yet. Load your M-Pesa XML backup to get started.")
+        st.info("No transactions yet. Export a CSV from the PesaSync app and copy it into data/raw.")
         return
 
     health = analyzer.get_health()
@@ -751,7 +756,7 @@ def page_transactions(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
         st.dataframe(df_show[mask], width='stretch', height=500)
         st.caption(f"Showing {int(mask.sum())} of the latest {len(df)} transactions in this period")
     else:
-        st.info("No transactions found. Load your M-Pesa XML backup to get started.")
+        st.info("No transactions found for this period. Try a longer period.")
 
 
 def page_anomalies(analyzer: MpesaAnalyzer) -> None:
@@ -793,10 +798,116 @@ def page_anomalies(analyzer: MpesaAnalyzer) -> None:
         st.success(f"No unusual transactions detected in the last {anom_days} days.")
 
 
+def page_fees(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
+    st.title("Fees: free vs charged")
+    st.caption("Every M-Pesa message states its transaction cost. Here is where your money went in charges.")
+    frame = analyzer.get_frame(days)
+    spend = frame[frame['is_spend']] if not frame.empty else frame
+    if spend.empty:
+        st.info("No spending in this period.")
+        return
+    charged = spend[spend['transaction_cost'] > 0]
+    free = spend[spend['transaction_cost'] <= 0]
+    total_fees = float(spend['transaction_cost'].sum())
+    sent = float(spend['amount'].sum())
+    metric_cards([
+        ("Total fees paid", fmt_money(total_fees)),
+        ("Free transactions", f"{len(free):,}"),
+        ("Charged transactions", f"{len(charged):,}"),
+        ("Fees as % of money sent", f"{(total_fees / sent * 100) if sent else 0:.2f}%"),
+    ])
+    left, right = st.columns(2)
+    by_type = (
+        spend.groupby('type')
+        .agg(transactions=('amount', 'size'), charged=('transaction_cost', lambda c: int((c > 0).sum())),
+             fees=('transaction_cost', 'sum'), amount=('amount', 'sum'))
+        .reset_index().sort_values('fees', ascending=False)
+    )
+    with left:
+        st.subheader("By kind of transaction")
+        st.dataframe(by_type.rename(columns={'type': 'Type', 'transactions': 'Count', 'charged': 'Charged',
+                                              'fees': 'Fees (KES)', 'amount': 'Amount (KES)'}),
+                     width='stretch', hide_index=True)
+    with right:
+        st.subheader("Fees by month")
+        monthly = spend.assign(month=spend['timestamp'].dt.strftime('%Y-%m')).groupby('month')['transaction_cost'].sum().reset_index()
+        if monthly['transaction_cost'].sum() > 0:
+            fig = px.bar(monthly, x='month', y='transaction_cost', labels={'month': 'Month', 'transaction_cost': 'Fees (KES)'})
+            show_plot(fig, "No fees recorded.", key="fees_monthly")
+        else:
+            st.success("You paid no fees in this period.")
+    st.subheader("Most expensive charges")
+    top = charged.sort_values('transaction_cost', ascending=False).head(15)
+    if top.empty:
+        st.success("Everything in this period was free.")
+    else:
+        view = top[['timestamp', 'recipient', 'type', 'amount', 'transaction_cost']].copy()
+        view.columns = ['When', 'To', 'Type', 'Amount (KES)', 'Fee (KES)']
+        st.dataframe(view, width='stretch', hide_index=True)
+    st.subheader("Who costs you the most in fees")
+    who = charged.groupby('recipient').agg(fees=('transaction_cost', 'sum'), times=('amount', 'size')).reset_index()
+    who = who.sort_values('fees', ascending=False).head(10)
+    if not who.empty:
+        who.columns = ['Recipient', 'Fees (KES)', 'Times charged']
+        st.dataframe(who, width='stretch', hide_index=True)
+
+
+def page_categories(analyzer: MpesaAnalyzer) -> None:
+    st.title("Fix categories")
+    st.caption("Till payments often land in one big Merchants group. Tell PesaPilot what they really are and every chart, "
+               "budget and answer updates. You can also type it in Ask AI: *categorize Adan as food*.")
+    frame = analyzer.get_frame()
+    spend = frame[frame['is_spend']] if not frame.empty else frame
+    if spend.empty:
+        st.info("No spending yet.")
+        return
+    rules = analyzer.db.get_category_rules()
+    summary = (
+        spend.groupby(['recipient_key', 'merchant_category'])
+        .agg(recipient=('recipient', lambda c: c.mode().iloc[0]), payments=('amount', 'size'), total=('amount', 'sum'))
+        .reset_index().sort_values('total', ascending=False)
+    )
+    only_loose = st.toggle("Only show Merchants, Personal and Other", value=True)
+    if only_loose:
+        summary = summary[summary['merchant_category'].isin(['merchants', 'personal', 'other'])]
+    options = {f"{r.recipient}  ·  {r.merchant_category}  ·  {r.payments} payments  ·  KES {r.total:,.0f}": r.recipient_key
+               for r in summary.head(300).itertuples()}
+    with st.form("fix_category"):
+        picked = st.multiselect("Who or what", list(options), help="Sorted by how much you paid them.")
+        known = [c for c in MpesaParser.CATEGORIES if c != 'merchants']
+        choice = st.selectbox("Category", known + ["Something else..."])
+        custom = st.text_input("Your own category (only if you picked 'Something else')", max_chars=20)
+        submitted = st.form_submit_button("Apply", type="primary")
+    if submitted:
+        keys = [options[p] for p in picked]
+        raw = custom if choice == "Something else..." else choice
+        category, _, problem = resolve_category(raw)
+        if not keys:
+            st.warning("Pick at least one recipient.")
+        elif category is None:
+            st.error(problem)
+        else:
+            analyzer.db.set_category_rules(keys, category)
+            analyzer.invalidate_caches()
+            st.success(f"{len(keys)} recipient(s) now count as {category.title()}.")
+            st.rerun()
+    if rules:
+        st.subheader("Your fixes")
+        shown = pd.DataFrame({'Recipient': [k.title() for k in rules], 'Category': [v.title() for v in rules.values()]})
+        st.dataframe(shown, width='stretch', hide_index=True)
+        undo = st.multiselect("Undo fixes for", [k.title() for k in rules])
+        if undo and st.button("Undo selected"):
+            analyzer.db.remove_category_rules([u.lower() for u in undo])
+            analyzer.invalidate_caches()
+            st.rerun()
+
+
 def main() -> None:
     refuse_to_run_on_a_server()
     require_dashboard_password()
-    analyzer: MpesaAnalyzer = get_analyzer()
+    analyzer, report = get_analyzer()
+    if report.transactions == 0:
+        explain_no_data(report)
 
     with st.sidebar:
         st.markdown("## 💸 PesaPilot")
@@ -806,7 +917,13 @@ def main() -> None:
         page: str = st.radio("Navigate", PAGES)
         st.divider()
 
-        period_label_choice: str = st.selectbox("Analysis period", list(PERIOD_OPTIONS) + [CUSTOM_PERIOD_LABEL], index=1)
+        options = list(PERIOD_OPTIONS) + [CUSTOM_PERIOD_LABEL]
+        newest = analyzer.get_frame()['date'].max()
+        age_days = (pd.Timestamp(dt.date.today()) - pd.Timestamp(newest)).days if pd.notna(newest) else 0
+        default_index = 1 if age_days <= 7 else next((i for i, (_, d) in enumerate(PERIOD_OPTIONS.items()) if d is None or d > age_days + 7), len(PERIOD_OPTIONS) - 1)
+        period_label_choice: str = st.selectbox("Analysis period", options, index=default_index)
+        if age_days > 7:
+            st.caption(f"Your newest transaction is {age_days} days old. Export a fresh CSV from the app to catch up.")
         days: Optional[int]
         if period_label_choice == CUSTOM_PERIOD_LABEL:
             days = st.slider("Number of days", min_value=CUSTOM_DAYS_MIN, max_value=CUSTOM_DAYS_MAX,
@@ -814,14 +931,21 @@ def main() -> None:
         else:
             days = PERIOD_OPTIONS[period_label_choice]
 
-        if st.button("Refresh Data", width='stretch'):
-            analyzer.clear_cache()
+        if st.button("Refresh data", width='stretch'):
+            _load_analyzer.clear()
             st.rerun()
+        st.caption(report.summary())
+        for problem in report.problems:
+            st.warning(problem)
 
     if page == "Dashboard":
         page_dashboard(analyzer, days)
     elif page == "Smart Insights":
         page_insights(analyzer)
+    elif page == "Fees":
+        page_fees(analyzer, days)
+    elif page == "Categories":
+        page_categories(analyzer)
     elif page == "Chart Studio":
         page_chart_studio(analyzer)
     elif page == "Forecast":

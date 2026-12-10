@@ -960,6 +960,105 @@ AS $$
     SELECT EXISTS (SELECT 1 FROM device_batches WHERE user_id = p_user AND status IN ('pending', 'processing'));
 $$;
 
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS auto_category text;
+
+CREATE OR REPLACE FUNCTION norm_recipient(p_name text) RETURNS text
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog
+AS $$
+    SELECT coalesce(
+        nullif(btrim(regexp_replace(regexp_replace(lower(coalesce(p_name, '')), '[^a-z0-9& ]+', ' ', 'g'), '\s+', ' ', 'g')), ''),
+        'unknown');
+$$;
+
+CREATE TABLE IF NOT EXISTS recipient_rules (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_key text NOT NULL CHECK (char_length(recipient_key) BETWEEN 1 AND 120),
+    category text NOT NULL CHECK (category ~ '^[a-z]{3,20}$'),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, recipient_key)
+);
+ALTER TABLE recipient_rules ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS recipient_rules_worker ON recipient_rules;
+CREATE POLICY recipient_rules_worker ON recipient_rules FOR ALL TO pp_worker
+    USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS recipient_rules_api ON recipient_rules;
+CREATE POLICY recipient_rules_api ON recipient_rules FOR SELECT TO pp_api
+    USING (user_id = (SELECT current_user_id()));
+
+CREATE OR REPLACE FUNCTION apply_recipient_rule() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_cat text;
+BEGIN
+    NEW.auto_category := coalesce(NEW.auto_category, NEW.category);
+    SELECT r.category INTO v_cat FROM recipient_rules r
+     WHERE r.user_id = NEW.user_id AND r.recipient_key = norm_recipient(NEW.counterparty);
+    IF v_cat IS NOT NULL THEN
+        NEW.category := v_cat;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_apply_recipient_rule ON transactions;
+CREATE TRIGGER trg_apply_recipient_rule BEFORE INSERT ON transactions
+    FOR EACH ROW EXECUTE FUNCTION apply_recipient_rule();
+
+CREATE OR REPLACE FUNCTION set_recipient_rules(p_keys text[], p_category text) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_uid uuid := current_user_id();
+    v_updated integer;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'user context required' USING ERRCODE = 'check_violation';
+    END IF;
+    IF p_category IS NULL OR p_category !~ '^[a-z]{3,20}$' THEN
+        RAISE EXCEPTION 'invalid category' USING ERRCODE = 'check_violation';
+    END IF;
+    IF p_keys IS NULL OR cardinality(p_keys) < 1 OR cardinality(p_keys) > 200 THEN
+        RAISE EXCEPTION 'invalid recipient list' USING ERRCODE = 'check_violation';
+    END IF;
+    IF (SELECT count(*) FROM recipient_rules WHERE user_id = v_uid) + cardinality(p_keys) > 5000 THEN
+        RAISE EXCEPTION 'too many rules' USING ERRCODE = 'check_violation';
+    END IF;
+    INSERT INTO recipient_rules (user_id, recipient_key, category)
+    SELECT v_uid, k, p_category FROM unnest(p_keys) AS k WHERE k <> '' AND char_length(k) <= 120
+    ON CONFLICT (user_id, recipient_key) DO UPDATE SET category = EXCLUDED.category, updated_at = now();
+    UPDATE transactions t
+       SET auto_category = coalesce(t.auto_category, t.category), category = p_category
+     WHERE t.user_id = v_uid AND norm_recipient(t.counterparty) = ANY(p_keys) AND t.category <> p_category;
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    UPDATE users SET last_ingest_at = now() WHERE id = v_uid;
+    RETURN v_updated;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION remove_recipient_rules(p_keys text[]) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_uid uuid := current_user_id();
+    v_updated integer;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'user context required' USING ERRCODE = 'check_violation';
+    END IF;
+    IF p_keys IS NULL OR cardinality(p_keys) < 1 OR cardinality(p_keys) > 200 THEN
+        RAISE EXCEPTION 'invalid recipient list' USING ERRCODE = 'check_violation';
+    END IF;
+    DELETE FROM recipient_rules WHERE user_id = v_uid AND recipient_key = ANY(p_keys);
+    UPDATE transactions t
+       SET category = coalesce(t.auto_category, t.category)
+     WHERE t.user_id = v_uid AND norm_recipient(t.counterparty) = ANY(p_keys)
+       AND t.auto_category IS NOT NULL AND t.category <> t.auto_category;
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    UPDATE users SET last_ingest_at = now() WHERE id = v_uid;
+    RETURN v_updated;
+END;
+$$;
+
 DROP FUNCTION IF EXISTS begin_import(uuid, text, bytea, text, bigint, integer);
 DROP FUNCTION IF EXISTS append_import_batch(uuid, uuid, integer, integer, jsonb, integer);
 DROP FUNCTION IF EXISTS finalize_import(uuid, uuid);
@@ -1026,3 +1125,8 @@ GRANT EXECUTE ON FUNCTION claim_device_batches(integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION complete_device_batch(uuid, uuid, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION fail_device_batch(uuid, uuid, text, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION device_work_pending(uuid) TO pp_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON recipient_rules TO pp_worker;
+GRANT SELECT ON recipient_rules TO pp_api;
+GRANT EXECUTE ON FUNCTION norm_recipient(text) TO pp_api, pp_worker;
+GRANT EXECUTE ON FUNCTION set_recipient_rules(text[], text) TO pp_worker;
+GRANT EXECUTE ON FUNCTION remove_recipient_rules(text[]) TO pp_worker;

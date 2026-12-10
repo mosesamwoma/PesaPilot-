@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "PesaPilot- upload page: filters M-Pesa SMS in the browser and uploads them in batches",
+  "description": "PesaPilot account page: sign in from WhatsApp, export or delete your data",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit"

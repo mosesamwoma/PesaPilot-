@@ -149,7 +149,7 @@ class GroqClient:
         self.timeout = _env_number('API_TIMEOUT', 20, int, 5, 120)
 
     def _chat(self, system: str, user: str, model: Optional[str] = None, timeout: Optional[int] = None,
-              max_tokens: Optional[int] = None) -> str:
+              max_tokens: Optional[int] = None, temperature: Optional[float] = None) -> str:
         if not self.available or self.client is None:
             return ""
         resolved_model = model or self.model_fast
@@ -160,7 +160,7 @@ class GroqClient:
                 kwargs['reasoning_effort'] = self.reasoning_effort
             resp = self.client.chat.completions.create(
                 model=resolved_model,
-                temperature=self.temperature,
+                temperature=self.temperature if temperature is None else temperature,
                 max_tokens=max_tokens or self.max_tokens,
                 timeout=resolved_timeout,
                 messages=[
@@ -185,11 +185,11 @@ class GroqClient:
             return ""
 
     def _cached_chat(self, system: str, user: str, ttl: int, model: Optional[str] = None,
-                      max_tokens: Optional[int] = None) -> str:
+                      max_tokens: Optional[int] = None, temperature: Optional[float] = None) -> str:
         cached = _cache.get(system, user, self._cache_ns)
         if cached is not None:
             return cached
-        response = self._chat(system, user, model=model, max_tokens=max_tokens)
+        response = self._chat(system, user, model=model, max_tokens=max_tokens, temperature=temperature)
         if response:
             _cache.set(system, user, response, ttl=ttl, namespace=self._cache_ns)
         return response
@@ -242,7 +242,7 @@ Rules:
 - The schema exposes occurred_at in UTC; compare it in Nairobi time with AT TIME ZONE 'Africa/Nairobi'
 - Spending is type != 'credit'. Fees are the fee column, not part of amount
 {limit_rule}{feedback_rule}"""
-        sql = self._cached_chat(system, question, ttl=TTL_SQL, model=self.model_smart)
+        sql = self._cached_chat(system, question, ttl=TTL_SQL, model=self.model_smart, temperature=0.0)
         sql = sql.replace('```sql', '').replace('```', '').strip()
 
         if not is_safe_select_sql(sql):

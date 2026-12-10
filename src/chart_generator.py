@@ -383,16 +383,29 @@ def parse_chart_request(groq_client, description: str) -> Dict[str, Any]:
     return spec
 
 
-def _apply_default_window(spec: Dict[str, Any]) -> Dict[str, Any]:
+def _data_end(analyzer) -> Optional[date]:
+    try:
+        frame = analyzer.get_frame()
+        if frame is None or frame.empty:
+            return None
+        return pd.Timestamp(frame['date'].max()).date()
+    except Exception:
+        return None
+
+
+def _apply_default_window(spec: Dict[str, Any], newest: Optional[date] = None) -> Dict[str, Any]:
     spec = dict(spec)
     if spec['date_from'] is None and spec['date_to'] is None and not spec.get('period_label'):
         chart = spec['chart_type']
         days = _DEFAULT_DAYS.get(chart, 30)
         if chart not in _FULL_HISTORY_TYPES:
             today = today_nairobi()
-            spec['date_from'] = (today - timedelta(days=days - 1)).isoformat()
-            spec['date_to'] = today.isoformat()
-            spec['period_label'] = f'last {days} days'
+            end = today
+            if newest is not None and newest < today - timedelta(days=days - 1):
+                end = newest
+            spec['date_from'] = (end - timedelta(days=days - 1)).isoformat()
+            spec['date_to'] = end.isoformat()
+            spec['period_label'] = f'last {days} days' if end == today else f'{days} days to {end.strftime("%d %b %Y")}'
     elif spec['date_from'] is None and spec['date_to'] is None and spec.get('period_label') == 'all time':
         pass
     return spec
@@ -530,7 +543,8 @@ def make_spec(**overrides: Any) -> Dict[str, Any]:
 
 def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', dark: bool = True,
                        commentary: bool = True) -> Dict[str, Any]:
-    spec = _apply_default_window(spec)
+    newest = _data_end(analyzer)
+    spec = _apply_default_window(spec, newest)
     description = description or spec.get('title') or spec['chart_type']
     auto_reason = None
     extra: Dict[str, Any] = {}
@@ -540,7 +554,7 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
             pre = fetch_chart_data(analyzer.db, dict(spec, chart_type='bar'))
             chosen, auto_reason = recommend_chart(pre, spec)
             spec['chart_type'] = chosen
-            spec = _apply_default_window(spec) if not spec.get('period_label') else spec
+            spec = _apply_default_window(spec, newest) if not spec.get('period_label') else spec
             df = fetch_chart_data(analyzer.db, spec) if RENDERERS[chosen].all_types else pre
         else:
             df = fetch_chart_data(analyzer.db, spec)

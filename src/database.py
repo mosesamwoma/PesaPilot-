@@ -6,18 +6,21 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import uuid
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from dotenv import load_dotenv
 
+from src.category_rules import RuleStore, apply_rules
 from src.constants import INCOME_TYPES, SPENDING_TYPES
-from src.frames import build_frame
+from src.frames import build_frame, recipient_key
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
 from src.timeutil import NAIROBI, now_nairobi, since_nairobi, today_nairobi
@@ -1115,6 +1118,31 @@ class PostgresDB:
             logger.error(f"record_budget_alert failed: {e}")
             return False
 
+    def get_category_rules(self) -> Dict[str, str]:
+        uid = self._active_user_id()
+        if not uid:
+            return {}
+        rows = self._fetch_all(
+            "SELECT recipient_key, category FROM recipient_rules WHERE user_id = %s::uuid", (uid,),
+        )
+        return {str(r['recipient_key']): str(r['category']) for r in rows}
+
+    def set_category_rules(self, keys: List[str], category: str) -> int:
+        uid = self._active_user_id()
+        if not uid or not keys:
+            return 0
+        row = self._fetch_one(
+            "SELECT app.set_recipient_rules(%s::text[], %s) AS changed", (list(keys)[:200], category),
+        )
+        return int((row or {}).get('changed') or 0)
+
+    def remove_category_rules(self, keys: List[str]) -> int:
+        uid = self._active_user_id()
+        if not uid or not keys:
+            return 0
+        row = self._fetch_one("SELECT app.remove_recipient_rules(%s::text[]) AS changed", (list(keys)[:200],))
+        return int((row or {}).get('changed') or 0)
+
     def get_schema(self) -> str:
         return """
 Table: transactions (row-level security scoped to the current user)
@@ -1128,7 +1156,8 @@ Columns:
   - fee (numeric) - M-Pesa transaction fee in KES
   - counterparty (text) - person, merchant or sender name
   - counterparty_phone_masked (text) - masked phone number (nullable)
-  - category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, personal, other
+  - category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, grooming, housing, merchants (till payments not yet sorted), personal (person to person), other; the user may also have created their own lowercase categories
+  - fee = 0 means the transaction was free
 
 Spending means type != 'credit'. Income means type = 'credit'. Compare occurred_at in local time:
 (occurred_at AT TIME ZONE 'Africa/Nairobi') vs (NOW() AT TIME ZONE 'Africa/Nairobi').
@@ -1599,9 +1628,15 @@ Columns:
 
 class LocalFileDB:
 
-    def __init__(self, rows: Optional[List[Dict]] = None):
-        self._df = self._with_ids(build_frame(rows or []))
+    def __init__(self, rows: Optional[List[Dict]] = None, state_dir: Optional[str] = None):
+        self._state_dir = Path(state_dir) if state_dir else None
+        self._rule_store = RuleStore(self._state_dir / 'category_rules.json') if self._state_dir else None
+        self._rules: Dict[str, str] = self._rule_store.load() if self._rule_store else {}
+        self._base = self._with_ids(build_frame(rows or []))
+        self._df = apply_rules(self._base, self._rules)
+        self._revision = 0
         self._budgets: Dict[tuple[str, str], Dict] = {}
+        self._load_budgets()
         self._alerts: Dict[tuple[str, str, str], Dict] = {}
         self._baselines: List[Dict] = []
         self._anomalies: Dict[tuple[str, str], Dict] = {}
@@ -1633,11 +1668,79 @@ class LocalFileDB:
         return True
 
     def load_rows(self, rows: List[Dict]) -> int:
-        self._df = self._with_ids(build_frame(rows))
+        self._base = self._with_ids(build_frame(rows))
+        self._df = apply_rules(self._base, self._rules)
+        self._revision += 1
         return len(self._df)
 
     def get_ingest_stamp(self) -> str:
-        return f'local-{len(self._df)}'
+        return f'local-{len(self._df)}-{self._revision}'
+
+    def get_category_rules(self) -> Dict[str, str]:
+        return dict(self._rules)
+
+    def set_category_rules(self, keys: List[str], category: str) -> int:
+        before = self._df['merchant_category'].copy() if not self._df.empty else None
+        for key in keys:
+            self._rules[recipient_key(key)] = category
+        if self._rule_store:
+            self._rule_store.save(self._rules)
+        return self._reapply(before)
+
+    def remove_category_rules(self, keys: List[str]) -> int:
+        before = self._df['merchant_category'].copy() if not self._df.empty else None
+        for key in keys:
+            self._rules.pop(recipient_key(key), None)
+        if self._rule_store:
+            self._rule_store.save(self._rules)
+        return self._reapply(before)
+
+    def _reapply(self, before) -> int:
+        self._df = apply_rules(self._base, self._rules)
+        self._revision += 1
+        if before is None or self._df.empty:
+            return 0
+        return int((before.reset_index(drop=True) != self._df['merchant_category'].reset_index(drop=True)).sum())
+
+    def _budget_file(self) -> Optional[Path]:
+        return (self._state_dir / 'budgets.json') if self._state_dir else None
+
+    def _load_budgets(self) -> None:
+        path = self._budget_file()
+        if path is None or not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        for row in raw.get('budgets', []) if isinstance(raw, dict) else []:
+            try:
+                category = str(row['category']).strip().lower()
+                period = str(row['period']).strip().lower()
+                limit = float(row['limit_amount'])
+                pct = int(row.get('alert_threshold_pct', 80))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if period in ('weekly', 'monthly') and limit > 0 and category:
+                self._budgets[(category, period)] = {
+                    'id': str(row.get('id') or uuid.uuid4()), 'category': category, 'period': period,
+                    'limit_amount': limit, 'alert_threshold_pct': max(1, min(100, pct)),
+                }
+
+    def _save_budgets(self) -> None:
+        path = self._budget_file()
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix='.budgets-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump({'version': 1, 'budgets': list(self._budgets.values())}, handle, indent=2)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
     def save_spending_baselines(self, baselines: List[Dict]) -> int:
         self._baselines = list(baselines or [])
@@ -1697,7 +1800,9 @@ class LocalFileDB:
         combined = build_frame(existing + incoming)
         if 'transaction_id' in combined.columns:
             combined = combined.drop_duplicates(subset=['transaction_id'], keep='last' if overwrite else 'first')
-        self._df = self._with_ids(combined.reset_index(drop=True))
+        self._base = self._with_ids(combined.reset_index(drop=True))
+        self._df = apply_rules(self._base, self._rules)
+        self._revision += 1
         return accepted_count
 
     def transaction_exists(self, transaction_id: str) -> bool:
@@ -1705,8 +1810,10 @@ class LocalFileDB:
             return False
         return bool((self._df['transaction_id'] == transaction_id).any())
 
+    supports_sql = False
+
     def execute_query(self, sql: str, strict: bool = False) -> List[Dict]:
-        return []
+        raise NotImplementedError('The offline dashboard answers from the local data and does not run SQL.')
 
     def _filtered(self, days: Optional[int] = None, date_from: Optional[str] = None,
                   date_to: Optional[str] = None) -> pd.DataFrame:
@@ -1865,6 +1972,7 @@ class LocalFileDB:
             'alert_threshold_pct': int(alert_threshold_pct),
         }
         self._budgets[key] = row
+        self._save_budgets()
         return dict(row)
 
     def get_budget_status(self) -> List[Dict]:

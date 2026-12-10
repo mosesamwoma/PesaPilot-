@@ -111,6 +111,9 @@ def answer(az: MpesaAnalyzer, question: str, dark: bool = False, dashboard: bool
             text = f"Couldn't set that budget: {result.get('error', 'unknown error')}"
         return Reply(clean_response(text), intent=intent)
 
+    if intent == 'categorize':
+        return Reply(clean_response(az.apply_category_command(question)), intent=intent)
+
     if intent == 'budget_status':
         return Reply(clean_response(budget_status_text(az.get_budgets_overview(), dashboard=dashboard)), intent=intent)
 
