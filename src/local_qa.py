@@ -64,6 +64,7 @@ _FILLER = {
 _SPEND_WORDS = {
     'spent', 'spend', 'spending', 'paid', 'pay', 'sent', 'send', 'expense', 'expenses', 'expenditure', 'bought', 'buy',
     'outgoing', 'debit', 'debited', 'purchase', 'purchases', 'payments', 'payment', 'withdrew', 'withdrawn',
+    'cost', 'costed',
 }
 _INCOME_WORDS = {
     'received', 'receive', 'receiving', 'got', 'income', 'earned', 'earn', 'incoming', 'credit', 'credited',
@@ -85,6 +86,11 @@ _ABOUT_RE = re.compile(r"^(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|how\s+do
 
 _BALANCE_RE = re.compile(r"\bbalance\b|how\s+much\s+(?:money\s+)?(?:do\s+i\s+have|i\s+have|is\s+left|left|remains|remaining|do\s+i\s+still\s+have)|money\s+left|funds\s+left")
 _FEES_RE = re.compile(r"\b(?:fees?|charges?|charged|transaction\s+cost|costs?)\b")
+_EXPLICIT_FEE_RE = re.compile(
+    r"\b(?:fees?|charges?|charged|transaction\s+cost|free|uncharged)\b|"
+    r"\bcost\s*nothing\b|\bno\s+(?:fees?|charges?|costs?)\b|\bzero\s+(?:fees?|charges?|costs?)\b|"
+    r"\bwithout\s+(?:a\s+|any\s+)?(?:fees?|charges?|costs?)\b|\bnot\s+charged\b"
+)
 _LAST_RE = re.compile(r"\b(?:last|latest|recent|recently|newest|previous)\b")
 _FIRST_RE = re.compile(r"\b(?:first|earliest|oldest|very\s+first|initial)\b")
 _BIGGEST_RE = re.compile(r"\b(?:biggest|largest|highest|greatest|maximum|max|top|priciest|most\s+expensive|costliest)\b")
@@ -625,7 +631,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         return QAResult(f'Most of your transactions happen around {hour:02d}:00 to {hour:02d}:59 ({int(hours.max())} of {len(base)}).', 'hour')
 
     school_fees = category == 'education' and bool(re.search(r'school|tuition', q))
-    if (_FEES_RE.search(q_intent) or _FREE_RE.search(q)) and not recipients and not wants_last_early and not school_fees:
+    explicit_fees = bool(_EXPLICIT_FEE_RE.search(q_intent))
+    if explicit_fees and not recipients and not wants_last_early and not school_fees:
         window = period or Period(None, None, 'all time')
         base = scoped(_apply_period(frame, window))
         if base.empty:
