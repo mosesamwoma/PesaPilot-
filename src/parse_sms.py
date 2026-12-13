@@ -84,7 +84,7 @@ class MpesaParser:
         r'has not joined the service|'
         r'declined reversal|'
         r'wrong pin|'
-        r'^\s*failed\b|'
+        r'\bfailed\b|'
         r'fuliza m-?pesa amount is|'
         r'used to (?:fully|partially) pay your outstanding fuliza|'
         r'cannot receive airtime|'
@@ -212,9 +212,13 @@ class MpesaParser:
             return 'credit' if re.search(r'credited to your m-?pesa', lower) else 'debit'
         if re.search(r'give\s+ksh\s?[\d,.]+\s*cash\s+to', lower):
             return 'credit'
-        if re.search(r'withdraw\s+ksh|ksh\s?[\d,.]+\s+withdrawn|withdrew|cash out', lower):
+        if re.search(r'withdrawn from\b.{0,60}?\bto your m-?pesa', lower):
+            return 'credit'
+        if re.search(r'withdraw\s+ksh|ksh\s?[\d,.]+\s+withdrawn|you have withdrawn|you withdrew|cash out', lower):
             return 'withdrawal'
-        if re.search(r'you have received|received ksh|money in', lower) or 'is credited to your m-pesa' in lower:
+        if (re.search(r'you have received|received ksh|received from|money in|money received|'
+                      r'deposited to your m-?pesa', lower)
+                or 'is credited to your m-pesa' in lower):
             return 'credit'
         if re.search(r'you bought ksh\s?[\d,.]+ of airtime', lower):
             return 'airtime'

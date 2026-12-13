@@ -128,7 +128,7 @@ def parse_message_batch(messages: List[Dict[str, Any]],
 
 
 def _is_mpesa_sender(value: Any) -> bool:
-    return isinstance(value, str) and re.sub(r'[^A-Z]', '', value.upper()) == 'MPESA'
+    return isinstance(value, str) and MpesaParser.is_mpesa_sender(value)
 
 
 def parse_device_batch(messages: List[Dict[str, Any]],
