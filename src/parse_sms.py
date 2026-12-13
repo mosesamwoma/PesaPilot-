@@ -168,6 +168,13 @@ class MpesaParser:
     def _extract_amount(self, body: str) -> Optional[float]:
         values = []
         for m in re.finditer(r'(?<![A-Za-z0-9])(?:Ksh|KES)\.?\s?(\d[\d,]*(?:\.\d+)?)', body, re.IGNORECASE):
+            prefix = body[max(0, m.start() - 80):m.start()].lower()
+            if re.search(
+                r'(?:balance(?:\s+is)?|transaction\s+(?:cost|fee)|amount you can transact|'
+                r'fuliza m-?pesa amount|outstanding fuliza)\W*$',
+                prefix,
+            ):
+                continue
             try:
                 values.append(float(m.group(1).replace(',', '')))
             except ValueError:

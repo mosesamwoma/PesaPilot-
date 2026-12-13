@@ -150,7 +150,11 @@ class HostGuardMiddleware:
             if name == b'host':
                 host = value.decode('latin-1', 'replace').strip().lower().rstrip('.')
                 break
-        if host.split(':', 1)[0] not in self.allowed and host not in self.allowed:
+        if host.startswith('['):
+            parsed_host = host.split(']', 1)[0] + ']'
+        else:
+            parsed_host = host.split(':', 1)[0]
+        if parsed_host not in self.allowed and host not in self.allowed:
             body = b'{"detail":"Invalid host"}'
             await send({
                 'type': 'http.response.start', 'status': 400,

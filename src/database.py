@@ -115,6 +115,13 @@ def _coerce_occurred_at(raw: Any) -> Optional[datetime]:
         text = raw.strip()
         if not text:
             return None
+        if text.isdigit():
+            try:
+                millis = int(text)
+                if millis > 0:
+                    return _aware_nairobi(datetime.fromtimestamp(millis / 1000, timezone.utc))
+            except (OverflowError, OSError, ValueError):
+                pass
         try:
             return _aware_nairobi(datetime.fromisoformat(text))
         except ValueError:
