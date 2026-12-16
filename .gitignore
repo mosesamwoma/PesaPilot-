@@ -11,5 +11,7 @@
 *.jks
 *.keystore
 .kotlin/
+keystore.properties
 *.apk
 *.idsig
+keystore.properties.example

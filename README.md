@@ -104,6 +104,10 @@ Keep the keystore safe and out of git. The same one is needed for every future u
 - In the CSV, any field that starts with `=`, `+`, `-`, `@` or a control character gets a leading apostrophe so a spreadsheet cannot run it as a formula.
 - Anyone can send an SMS that looks like M-Pesa, so the server cannot prove a message is genuine. The effect is limited to that user's own numbers.
 
+## Release signing
+
+Copy `keystore.properties.example` to `keystore.properties`, fill in your keystore path, passwords and alias, and run `./gradlew :app:assembleRelease`. The signed APK appears in `app/build/outputs/apk/release/`. Without that file the release build is left unsigned. Never commit the keystore or `keystore.properties`.
+
 ## Testing
 
 The pure logic (sender filter, code extraction including `Congratulations!`, CSV writing, link codes, JSON, multi-part merging) was compiled with Kotlin 2.0.21 and checked, and a CSV written by the app's own writer loaded in PesaPilot with identical transactions, amounts and fees. The rest of the sources were compiled against the Android API.
