@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from src import fuliza as fuliza_tools
 from src.chat_common import CATEGORY_SYNONYMS
 from src.nlp_dates import Period, resolve_period
 from src.timeutil import now_nairobi, today_nairobi
@@ -23,7 +24,8 @@ _VOCAB = [
     'recent', 'latest', 'average', 'total', 'category', 'categories', 'recipient', 'recipients', 'merchant',
     'merchants', 'yesterday', 'month', 'week', 'today', 'fees', 'charges', 'withdrawal', 'withdrawals', 'airtime',
     'first', 'earliest', 'summary', 'money', 'compare', 'sent', 'paid', 'much', 'many', 'times', 'often', 'most',
-    'least', 'last', 'busiest', 'weekday', 'cheapest', 'costly', 'expensive',
+    'least', 'last', 'busiest', 'weekday', 'cheapest', 'costly', 'expensive', 'fuliza', 'overdraft', 'reversal',
+    'reversals', 'refund', 'refunds', 'airtime',
 ]
 _VOCAB_SET = set(_VOCAB)
 
@@ -50,7 +52,8 @@ _STOP = {
     'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'jan', 'feb', 'mar',
     'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'monday', 'tuesday', 'wednesday', 'thursday',
     'friday', 'saturday', 'sunday', 'would', 'could', 'should', 'will', 'shall', 'been', 'being', 'were', 'doing',
-    'did', 'again', 'ever', 'long', 'much', 'less', 'more', 'good', 'bad',
+    'did', 'again', 'ever', 'long', 'much', 'less', 'more', 'good', 'bad', 'know', 'want', 'wanna', 'need', 'net',
+    'whats', 'check', 'see', 'find', 'wish', 'like', 'lose', 'lost', 'vs', 'versus',
 }
 
 _FILLER = {
@@ -91,6 +94,10 @@ _EXPLICIT_FEE_RE = re.compile(
     r"\bcost\s*nothing\b|\bno\s+(?:fees?|charges?|costs?)\b|\bzero\s+(?:fees?|charges?|costs?)\b|"
     r"\bwithout\s+(?:a\s+|any\s+)?(?:fees?|charges?|costs?)\b|\bnot\s+charged\b"
 )
+from src.parse_sms import MpesaParser as _P
+BRAND_WORDS = set(_P._SUBSTRING_KEYWORDS)
+_FULIZA_RE = re.compile(r"\bfuliza\b|\boverdraft\b|\boverdrawn\b|\bover\s*draw")
+_REFUND_RE = re.compile(r"\b(?:reversals?|reversed|refunds?|refunded)\b")
 _LAST_RE = re.compile(r"\b(?:last|latest|recent|recently|newest|previous)\b")
 _FIRST_RE = re.compile(r"\b(?:first|earliest|oldest|very\s+first|initial)\b")
 _BIGGEST_RE = re.compile(r"\b(?:biggest|largest|highest|greatest|maximum|max|top|priciest|most\s+expensive|costliest)\b")
@@ -101,7 +108,7 @@ _TOTAL_RE = re.compile(r"\b(?:total|sum|altogether|overall|in\s+total|how\s+much
 _NET_RE = re.compile(r"\b(?:net|net\s+flow|saved|savings?|left\s+over|surplus|deficit)\b")
 _COMPARE_RE = re.compile(r"\b(?:compare|compared|comparison|versus|vs|than\s+(?:last|previous)|more\s+than|less\s+than|difference)\b")
 _WHO_RE = re.compile(r"\b(?:who|whom|which\s+(?:person|people|recipient|merchant|shop|place|business)|where\s+do\s+i|where\s+did\s+i|recipients?|people|persons?)\b")
-_TO_ME_RE = re.compile(r"\b(?:sent|send|gave|give|paid|pay|transferred|transfer|deposited)\s+(?:me|us)\b|\bfrom\s+whom\b|\bwho\s+(?:sent|paid|gave)\b")
+_TO_ME_RE = re.compile(r"\b(?:sent|sends?|gave|gives?|paid|pays?|transferred|transfers?|deposited|deposits?)\s+(?:me|us)\b|\bfrom\s+whom\b|\bwho\s+(?:sent|paid|gave)\b")
 _DISTINCT_RE = re.compile(r"\b(?:people|persons|recipients|merchants|places|shops|different|unique|distinct)\b")
 _CATEGORY_Q_RE = re.compile(r"\bcategor(?:y|ies)\b|\bwhat\s+(?:do|did)\s+i\s+spend\s+(?:the\s+)?most\b|\bon\s+what\b|\bspend\s+(?:the\s+)?most\s+on\b")
 _WHEN_RE = re.compile(r"\bwhen\b|\bwhat\s+(?:date|day|time)\b")
@@ -121,7 +128,7 @@ _FREE_RE = re.compile(
 )
 _FLOW_RE = re.compile(
     r"\b(?:came\s+in|went\s+out|in\s+and\s+out|in\s+(?:vs|versus)\s+out|money\s+in|money\s+out|cash\s*flow|net\s+(?:flow|income|position)|"
-    r"income\s+(?:vs|versus|and|against)\s+(?:spending|expenses?|expenditure)|(?:earn\w*|made)\s+(?:vs|versus|and)\s+spen\w+)\b"
+    r"income\s+(?:vs|versus|and|against)\s+(?:spending|expenses?|expenditure)|(?:paid|spent|sent)\s+(?:vs|versus|and)\s+(?:received|earned|got)|(?:received|earned|got)\s+(?:vs|versus|and)\s+(?:paid|spent|sent)|(?:earn\w*|made)\s+(?:vs|versus|and)\s+spen\w+)\b"
 )
 _ADVICE_RE = re.compile(
     r"\b(?:should|advice|advise|healthy|unhealthy|too\s+much|enough|worried|worry|improve|reduce|cut\s+down|tips?|why|recommend\w*|"
@@ -402,7 +409,17 @@ def _tx_line(row: pd.Series) -> str:
     amount = float(row['amount'])
     received = bool(row['is_income'])
     who = str(row['recipient']).strip() or 'Unknown'
-    if received:
+    kind = str(row['type'])
+    if kind == 'refund':
+        head = f'+{_kes(amount, amount % 1 != 0)} refund (reversed payment)'
+    elif kind == 'fuliza':
+        head = f'{_kes(amount, amount % 1 != 0)} borrowed from Fuliza'
+        fee = float(row.get('transaction_cost') or 0)
+        if fee:
+            head += f' (fee {_kes(fee, True)})'
+    elif kind == 'fuliza_repay':
+        head = f'-{_kes(amount, amount % 1 != 0)} used to repay Fuliza'
+    elif received:
         head = f'+{_kes(amount, amount % 1 != 0)} from {who}'
     elif str(row['type']) == 'airtime':
         head = f'-{_kes(amount, amount % 1 != 0)} airtime ({who})'
@@ -518,6 +535,10 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     direction = _direction(tokens, q)
     category = _match_category(q, frame)
     recipients, recipient_term = _match_recipients(q_nocount, frame, category)
+    if category and not recipients:
+        alt, alt_term = _match_recipients(q_nocount, frame, None)
+        if alt and alt_term and set(alt_term.split()) <= BRAND_WORDS and len(alt) <= 8:
+            recipients, recipient_term, category = alt, alt_term, None
     amount_match = _AMOUNT_RE.search(q)
     min_amount = max_amount = None
     if amount_match:
@@ -582,6 +603,34 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     scope = ' '.join(scope_bits)
 
     wants_last_early = bool(_LAST_RE.search(q_intent))
+
+    if _FULIZA_RE.search(q):
+        window = period or Period(None, None, 'all time')
+        scoped_frame = _apply_period(frame, window)
+        if _COUNT_RE.search(q) and not scoped_frame.empty:
+            s = fuliza_tools.summarize(scoped_frame)
+            return QAResult(f"You used Fuliza {s['borrows']} time(s) {_when(window.label)}.", 'fuliza')
+        return QAResult(fuliza_tools.describe(scoped_frame, window.label), 'fuliza')
+
+    if _REFUND_RE.search(q):
+        window = period or Period(None, None, 'all time')
+        return QAResult(fuliza_tools.describe_refunds(_apply_period(frame, window), window.label), 'refunds')
+
+    if re.search(r'\b(?:failed|declined|unsuccessful|insufficient|cancelled|canceled)\b', q) and re.search(r'\b(?:transactions?|payments?|attempts?)\b', q):
+        return QAResult('I only keep completed transactions, so I cannot count failed or cancelled attempts here. '
+                        'The PesaPilot dashboard on your computer shows how many failed messages are in your export.', 'failed')
+
+    if re.search(r'\b(?:which|what)\s+month\b', q) and (_MOST_RE.search(q) or _SMALLEST_RE.search(q)):
+        base, kind = _direction_frame(frame, direction, 'out')
+        base = _apply_period(base, period)
+        if base.empty:
+            return QAResult(_empty_note(frame, 'transactions', _period_label(period, 'that period')), 'months')
+        by_month = base.groupby(base['timestamp'].dt.strftime('%B %Y'))['amount'].sum()
+        want_low = bool(_SMALLEST_RE.search(q)) and not _MOST_RE.search(q)
+        name = by_month.idxmin() if want_low else by_month.idxmax()
+        verb = 'received' if kind == 'in' else 'spent'
+        word = 'least' if want_low else 'most'
+        return QAResult(f'You {verb} the {word} in {name}: {_kes(float(by_month[name]))}.', 'months')
 
     if _BALANCE_RE.search(q) and not recipients:
         with_balance = frame.dropna(subset=['balance'])
@@ -708,7 +757,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
 
     if _COUNT_RE.search(q) and not wants_last:
         base, kind = _direction_frame(frame, direction, None)
-        count_window = period or (Period(None, None, 'all time') if recipients else _default_window(frame, today))
+        count_window = period or (Period(None, None, 'all time') if (recipients or withdraw_only or airtime_only or category) else _default_window(frame, today))
         base = scoped(_apply_period(base, count_window))
         label = count_window.label
         if base.empty:
@@ -719,7 +768,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             return QAResult(f'You {word} {people} different {"person or place" if people == 1 else "people and places"} {_when(label)}.', 'count')
         noun = {'out': 'payments', 'in': 'incoming payments', 'any': 'transactions'}[kind]
         extra = f' {scope}' if scope else ''
-        total = float(base['amount'].sum())
+        money = base[base['is_spend'] | base['is_income']] if kind == 'any' else base
+        total = float(money['amount'].sum())
         return QAResult(f'You made {len(base)} {noun}{extra} {_when(label)}, worth {_kes(total)} in total.', 'count')
 
     amount_list = (min_amount is not None or max_amount is not None) and bool(re.search(r'transactions?|payments?|transfers?', q)) and not _TOTAL_RE.search(q) and not _COUNT_RE.search(q)
@@ -762,7 +812,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
 
     if _AVG_RE.search(q) and not _TOTAL_RE.search(q.replace('how much', '')):
         base, kind = _direction_frame(frame, direction, 'out')
-        window = period or _default_window(frame, today)
+        long_unit = bool(re.search(r'\b(?:per|each|every|a)\s+(?:month|week)\b|\b(?:monthly|weekly)\b', q))
+        window = period or (Period(None, None, 'all time') if long_unit else _default_window(frame, today))
         base = scoped(_apply_period(base, window))
         label = window.label
         if base.empty:

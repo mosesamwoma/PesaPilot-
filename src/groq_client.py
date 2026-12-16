@@ -234,13 +234,13 @@ Schema:
 Rules:
 - Return ONLY SQL, no markdown, no comments, a single statement
 {date_rule}
-- Exclude type='credit' for spending
+- Spending is type IN ('debit','payment','withdrawal','transfer','airtime'); never include refund, fuliza or fuliza_repay rows in spending or income
 - Use only the tables, views and functions listed in the schema
 - Allowed SQL functions: SUM, AVG, COUNT, MIN, MAX, ROUND, COALESCE, NULLIF, GREATEST, LEAST, DATE_TRUNC, EXTRACT,
   TO_CHAR, LOWER, UPPER, LENGTH, ROW_NUMBER, RANK, LAG, LEAD, PERCENTILE_CONT, STDDEV.
   Never use GENERATE_SERIES, UNNEST, pg_* or system tables.
 - The schema exposes occurred_at in UTC; compare it in Nairobi time with AT TIME ZONE 'Africa/Nairobi'
-- Spending is type != 'credit'. Fees are the fee column, not part of amount
+- Fees are the fee column, not part of amount
 {limit_rule}{feedback_rule}"""
         sql = self._cached_chat(system, question, ttl=TTL_SQL, model=self.model_smart, temperature=0.0)
         sql = sql.replace('```sql', '').replace('```', '').strip()

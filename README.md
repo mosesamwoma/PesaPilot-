@@ -16,6 +16,8 @@ Both understand money received, money paid, the "Congratulations!" receipts, wit
 - **Answers in plain English.** "My last 5 payments", "who sent me the most money", "what did I pay on 4th December", "money in vs money out this month", "my highest balance", "transactions above 1000", "how much did I send to Mary". Typos are forgiven and a name that matches nobody is reported instead of guessed.
 - **Fees, free or charged.** Every transaction states its cost. See total fees, how many payments were free, what withdrawals cost, your biggest charges, and who costs you most in fees.
 - **Fix any category yourself.** Till payments often land in one big Merchants group. Say `categorize Adan as food` and every payment to Adan moves, in every chart, budget and answer, including future payments. Invent your own categories too (`categorize Kamau as church`). Undo with `uncategorize Adan`, review with `category rules`.
+- **Fuliza, tracked properly.** Fuliza top-ups and repayments are recognised, kept out of your spending and income, and their access fees count as a cost. Ask `did I use Fuliza` or `how much do I owe on Fuliza`. Amounts are estimated from the messages on your phone; dial `*234#` for the exact balance.
+- **Reversals are not income.** A reversed payment that comes back to you is listed as a refund, so your income and spending totals stay honest.
 - **More than 40 chart types**, including category pies, trends, heatmaps, calendar, balance over time, weekday and hour patterns, cash flow, forecast and a financial health scorecard.
 - **Budgets and alerts** per category, weekly or monthly.
 - **Forecasts** with Prophet plus a statistical model, and an honest confidence level when history is short.
@@ -38,6 +40,7 @@ DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.add
 ```
 
 4. **To catch up later**, tap **Export only new messages since last export** in the app, copy the new file into `data/raw`, and press **Refresh data** in the dashboard sidebar.
+5. **To skip the copying**, use **Choose auto-save folder** in PesaSync (version 1.3 and newer). The app then keeps `pesasync-mpesa-latest.csv` up to date in that folder after every new M-Pesa message. Point Syncthing, Google Drive or OneDrive at that folder, or sync it straight into `data/raw`, and the dashboard needs only a press of **Refresh data**.
 
 Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them.
 
@@ -88,6 +91,8 @@ how much did I spend on airtime          transactions above 1000
 when did I last pay Adan                 who are my frequent contacts
 compare this month with last month       spending on weekends
 how much do I spend per week             what day do I spend the most
+did I use Fuliza                         any reversals this year
+which month did I spend the most         paid vs received
 categorize Adan as food                  category rules
 ```
 

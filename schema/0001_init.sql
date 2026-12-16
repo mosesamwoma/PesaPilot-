@@ -1130,3 +1130,8 @@ GRANT SELECT ON recipient_rules TO pp_api;
 GRANT EXECUTE ON FUNCTION norm_recipient(text) TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION set_recipient_rules(text[], text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION remove_recipient_rules(text[]) TO pp_worker;
+
+-- Fuliza and reversal support: widen the allowed transaction types.
+ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_type_check;
+ALTER TABLE transactions ADD CONSTRAINT transactions_type_check
+    CHECK (type IN ('credit', 'debit', 'payment', 'withdrawal', 'transfer', 'airtime', 'refund', 'fuliza', 'fuliza_repay'));

@@ -168,6 +168,11 @@ HELP_SECTIONS = """🤖 **PesaPilot v1.0 beta - Your AI Financial Assistant**
   • "How much have I paid in fees?" · "Which transactions were free?" · "What did withdrawals cost me?"
   • "Fees this month" · "Most expensive fee" · "How many free transactions this week?"
 
+**FULIZA AND REVERSALS**:
+  • "Did I use Fuliza?" · "How much Fuliza do I owe?" · "What did Fuliza cost me?"
+  • "Any reversals?" → payments reversed and credited back (kept out of income and spending)
+  • "Which month did I spend the most?" · "Who sends me the most money?" · "Paid vs received"
+
 **FIX A CATEGORY**:
   • "Categorize Adan as food" → every payment to Adan moves to food (charts, budgets and answers all update)
   • "Categorize Mama Mboga as groceries" or invent your own, like "categorize Kamau as church"

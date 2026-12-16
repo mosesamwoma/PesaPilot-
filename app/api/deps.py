@@ -52,7 +52,7 @@ def too_many(limiter: SlidingWindowLimiter, key: str) -> HTTPException:
     )
 
 
-def clip(text: object, limit: int = 3400) -> str:
+def clip(text: object, limit: int = 4000) -> str:
     return str(text or '').strip()[:limit]
 
 

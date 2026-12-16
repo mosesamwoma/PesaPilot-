@@ -3,6 +3,8 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
+import hashlib
+
 from src.timeutil import from_epoch_ms, now_nairobi
 
 logger = logging.getLogger(__name__)
@@ -38,7 +40,7 @@ class MpesaParser:
         'business': ['till', 'lipa na mpesa', 'paybill', 'buy goods', 'pochi la biashara', 'pochi'],
     }
 
-    CATEGORIES = tuple(MERCHANT_CATEGORIES) + ('merchants', 'personal', 'other')
+    CATEGORIES = tuple(MERCHANT_CATEGORIES) + ('merchants', 'personal', 'fuliza', 'refunds', 'other')
 
     _SUBSTRING_KEYWORDS = frozenset({
         'betika', 'sportpesa', 'odibets', 'mozzart', 'betway', 'playstore',
@@ -85,14 +87,25 @@ class MpesaParser:
         r'declined reversal|'
         r'wrong pin|'
         r'\bfailed\b|'
-        r'fuliza m-?pesa amount is|'
-        r'used to (?:fully|partially) pay your outstanding fuliza|'
         r'cannot receive airtime|'
         r'sim card has been activated',
         re.IGNORECASE | re.MULTILINE,
     )
     _TX_HEADER_RE = re.compile(r'^\W*(?:(?i:congratulations)\W+)?([A-Z0-9]{10})\s+(?i:confirmed)\b')
     _REVERSAL_RE = re.compile(r'reversal of transaction|has been reversed|successfully reversed', re.IGNORECASE)
+
+    _AMT = r'(?:Ksh|KES)\.?\s?(\d[\d,]*(?:\.\d+)?)'
+    _FULIZA_BORROW_RE = re.compile(r'fuliza\s+m-?pesa\s+amount\s+is\s+' + _AMT, re.IGNORECASE)
+    _FULIZA_FEE_RE = re.compile(
+        r'(?:interest|access\s+fee|fee|charges?)\s+charged\s+' + _AMT, re.IGNORECASE,
+    )
+    _FULIZA_OUTSTANDING_RE = re.compile(
+        r'outstanding\s+(?:fuliza\s+m-?pesa\s+)?amount\s+is\s+' + _AMT, re.IGNORECASE,
+    )
+    _FULIZA_REPAY_RE = re.compile(
+        _AMT + r'\s+from\s+your\s+m-?pesa\s+has\s+been\s+used\s+to\s+(?:fully|partially)\s+pay\s+'
+        r'your\s+outstanding\s+fuliza', re.IGNORECASE,
+    )
 
     _MPESA_SENDERS = frozenset({'mpesa', 'mpesajumbe'})
 
@@ -114,7 +127,51 @@ class MpesaParser:
     def _is_non_transaction(self, body: str) -> bool:
         return bool(self._NON_TRANSACTION_RE.search(body))
 
+    @staticmethod
+    def _money(text: Optional[str]) -> Optional[float]:
+        try:
+            return float(str(text).replace(',', ''))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def fuliza_borrow_id(parent_code: str) -> str:
+        # A Fuliza borrow SMS carries the SAME code as the payment it topped up, so it
+        # gets its own deterministic id (still 10 characters of A-Z0-9, safe to re-import).
+        return 'FZ' + hashlib.sha1(parent_code.encode('ascii', 'ignore')).hexdigest()[:8].upper()
+
+    def _build_fuliza_record(self, body: str) -> Optional[dict]:
+        code = self._extract_transaction_id(body)
+        if code is None:
+            return None
+        repay = self._FULIZA_REPAY_RE.search(body)
+        if repay:
+            amount = self._money(repay.group(1))
+            if not amount or amount <= 0:
+                return None
+            return {
+                'transaction_id': code, 'amount': amount, 'balance': self._extract_balance(body),
+                'transaction_cost': 0.0, 'type': 'fuliza_repay', 'recipient': 'Fuliza M-Pesa',
+                'merchant_category': 'fuliza', 'phone': None, 'body': body,
+            }
+        borrow = self._FULIZA_BORROW_RE.search(body)
+        if borrow:
+            amount = self._money(borrow.group(1))
+            if not amount or amount <= 0:
+                return None
+            fee = self._FULIZA_FEE_RE.search(body)
+            return {
+                'transaction_id': self.fuliza_borrow_id(code), 'amount': amount, 'balance': None,
+                'transaction_cost': (self._money(fee.group(1)) or 0.0) if fee else 0.0,
+                'type': 'fuliza', 'recipient': 'Fuliza M-Pesa', 'merchant_category': 'fuliza',
+                'phone': None, 'body': body,
+            }
+        return None
+
     def _build_record(self, body: str) -> Optional[dict]:
+        fuliza = self._build_fuliza_record(body)
+        if fuliza is not None:
+            return fuliza
         if self._is_non_transaction(body):
             return None
 
@@ -216,10 +273,12 @@ class MpesaParser:
         if self._JUMBE_RE.search(body):
             return 'credit' if re.search(r'you received\s*:', lower) else 'payment'
         if self._REVERSAL_RE.search(body):
-            return 'credit' if re.search(r'credited to your m-?pesa', lower) else 'debit'
+            return 'refund' if re.search(r'credited to your m-?pesa', lower) else 'debit'
         if re.search(r'give\s+ksh\s?[\d,.]+\s*cash\s+to', lower):
             return 'credit'
         if re.search(r'withdrawn from\b.{0,60}?\bto your m-?pesa', lower):
+            return 'credit'
+        if re.search(r'transferred\s+from\b', lower):
             return 'credit'
         if re.search(r'withdraw\s+ksh|ksh\s?[\d,.]+\s+withdrawn|you have withdrawn|you withdrew|cash out', lower):
             return 'withdrawal'
@@ -289,6 +348,8 @@ class MpesaParser:
         body_lower = (body or '').lower()
         if tx_type == 'withdrawal' or re.search(r'give\s+ksh\s?[\d,.]+\s*cash\s+to', body_lower):
             return 'banking'
+        if tx_type == 'refund':
+            return 'refunds'
         if self._REVERSAL_RE.search(body or ''):
             return 'other'
 

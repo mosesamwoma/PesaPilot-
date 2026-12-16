@@ -21,7 +21,7 @@ from src import assistant, chart_generator, insights as insight_engine
 from src.analyzer import MpesaAnalyzer
 from src.chart_types import RENDERERS
 from src.chat_common import clean_response
-from src import phone_csv
+from src import fuliza as fuliza_tools, phone_csv
 from src.parse_sms import MpesaParser
 from src.category_rules import resolve_category
 from src.database import LocalFileDB
@@ -358,7 +358,7 @@ def page_dashboard(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
         if insights:
             info_card(insights)
         else:
-            st.info("Load transactions to generate insights.")
+            st.info("AI insights are off. Add GROQ_API_KEY to your .env to turn them on. Every other page works without it.")
 
     st.markdown("---")
     st.subheader("More views")
@@ -850,6 +850,31 @@ def page_fees(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
     if not who.empty:
         who.columns = ['Recipient', 'Fees (KES)', 'Times charged']
         st.dataframe(who, width='stretch', hide_index=True)
+
+    st.subheader("Free vs charged, month by month")
+    mix = spend.assign(month=spend['timestamp'].dt.strftime('%Y-%m'),
+                       kind=spend['transaction_cost'].gt(0).map({True: 'Charged', False: 'Free'}))
+    mix = mix.groupby(['month', 'kind']).size().reset_index(name='transactions')
+    fig = px.bar(mix, x='month', y='transactions', color='kind', barmode='stack',
+                 labels={'month': 'Month', 'transactions': 'Transactions', 'kind': ''},
+                 color_discrete_map={'Free': '#2e9e6b', 'Charged': '#d9534f'})
+    show_plot(fig, "No transactions to compare.", key="fees_mix")
+
+    fz = fuliza_tools.summarize(frame)
+    if fz['borrows'] or fz['repayments']:
+        st.subheader("Fuliza overdraft")
+        st.caption("Borrowed money is kept out of your spending and income. Its fees count as a cost.")
+        metric_cards([
+            ("Times used", f"{fz['borrows']:,}"),
+            ("Borrowed", fmt_money(fz['borrowed'])),
+            ("Estimated cost", fmt_money(fz['total_cost'])),
+            ("Estimated still owed", fmt_money(fz['outstanding'])),
+        ])
+        st.markdown(fuliza_tools.describe(frame, period_label(days)).split('\n\n', 1)[-1])
+    refunds = fuliza_tools.refunds_summary(frame)
+    if refunds['count']:
+        st.subheader("Reversals credited back")
+        st.markdown(fuliza_tools.describe_refunds(frame, period_label(days)))
 
 
 def page_categories(analyzer: MpesaAnalyzer) -> None:

@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.constants import INCOME_TYPES, SPENDING_TYPES
+from src.constants import ALL_TYPES
 from src.parse_sms import MpesaParser
 from src.timeutil import now_nairobi
 
@@ -14,7 +14,7 @@ EARLIEST = datetime(2007, 1, 1)
 
 _TX_ID_RE = re.compile(r'^[A-Z0-9]{10}$')
 _CATEGORY_RE = re.compile(r'^[a-z]{3,20}$')
-_TYPES = frozenset(SPENDING_TYPES) | frozenset(INCOME_TYPES)
+_TYPES = frozenset(ALL_TYPES)
 
 
 def _mask_phone(raw: Any) -> str | None:

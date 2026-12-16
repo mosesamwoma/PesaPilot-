@@ -19,7 +19,7 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from src.category_rules import RuleStore, apply_rules
-from src.constants import INCOME_TYPES, SPENDING_TYPES
+from src.constants import ALL_TYPES, INCOME_TYPES, SPENDING_TYPES
 from src.frames import build_frame, recipient_key
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 _QUERY_ROW_LIMIT = 500
 _QUERY_TIMEOUT_MS = 10000
-_VALID_TYPES = frozenset(SPENDING_TYPES) | frozenset(INCOME_TYPES)
+_VALID_TYPES = frozenset(ALL_TYPES)
 _TX_ID_RE = re.compile(r'^[A-Z0-9]{10}$')
 
 _TX_SELECT = """
@@ -1157,16 +1157,19 @@ Columns:
   - id (uuid, primary key)
   - transaction_id (text) - the M-Pesa reference code
   - occurred_at (timestamptz) - transaction timestamp (compare in Kenyan time via AT TIME ZONE 'Africa/Nairobi')
-  - type (text) - 'credit' (money in), 'payment', 'withdrawal', 'airtime', 'transfer', 'debit' (money out)
+  - type (text) - 'credit' (money in), 'payment', 'withdrawal', 'airtime', 'transfer', 'debit' (money out),
+    'refund' (a reversed payment credited back), 'fuliza' (Fuliza overdraft drawn; amount = borrowed, fee = interest/access fee),
+    'fuliza_repay' (money used to clear Fuliza)
   - amount (numeric) - transaction amount in KES
   - balance (numeric) - M-Pesa balance after the transaction (nullable)
   - fee (numeric) - M-Pesa transaction fee in KES
   - counterparty (text) - person, merchant or sender name
   - counterparty_phone_masked (text) - masked phone number (nullable)
-  - category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, grooming, housing, merchants (till payments not yet sorted), personal (person to person), other; the user may also have created their own lowercase categories
+  - category (text) - food, transport, utilities, banking, shopping, health, education, entertainment, savings, business, grooming, housing, merchants (till payments not yet sorted), personal (person to person), fuliza, refunds, other; the user may also have created their own lowercase categories
   - fee = 0 means the transaction was free
 
-Spending means type != 'credit'. Income means type = 'credit'. Compare occurred_at in local time:
+Spending means type IN ('debit', 'payment', 'withdrawal', 'transfer', 'airtime'). Income means type = 'credit'.
+Refunds, Fuliza borrowing and Fuliza repayments are neither spending nor income. Compare occurred_at in local time:
 (occurred_at AT TIME ZONE 'Africa/Nairobi') vs (NOW() AT TIME ZONE 'Africa/Nairobi').
 
 Table: budgets (row-level security scoped to the current user)

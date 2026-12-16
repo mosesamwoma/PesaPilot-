@@ -7,12 +7,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import re
+
 import pandas as pd
 
 from src.parse_sms import MpesaParser
 
 logger = logging.getLogger(__name__)
 
+_FAILED_RE = re.compile(
+    r'\bfailed\b|insufficient funds|do not have enough money|cancelled the transaction|wrong pin|'
+    r'declined reversal|unable to process|invalid input', re.IGNORECASE,
+)
 MAX_FILE_BYTES = 80 * 1024 * 1024
 MAX_FILES = 200
 MAX_FIELD_CHARS = 5000
@@ -28,6 +34,7 @@ class LoadReport:
     not_transactions: int = 0
     duplicates: int = 0
     wrong_sender: int = 0
+    failed: int = 0
     problems: List[str] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -35,7 +42,8 @@ class LoadReport:
         if self.duplicates:
             parts.append(f'{self.duplicates:,} repeats ignored')
         if self.not_transactions:
-            parts.append(f'{self.not_transactions:,} messages that are not transactions skipped')
+            parts.append(f'{self.not_transactions:,} messages that are not transactions skipped'
+                         + (f' ({self.failed:,} failed or cancelled attempts)' if self.failed else ''))
         if self.wrong_sender:
             parts.append(f'{self.wrong_sender:,} messages from other senders ignored')
         return ', '.join(parts)
@@ -128,6 +136,8 @@ def load_folder(folder: str | os.PathLike) -> tuple[pd.DataFrame, LoadReport]:
             record = parser.parse_message(body, _to_int(row.get('received_at_ms', '')))
             if record is None:
                 report.not_transactions += 1
+                if _FAILED_RE.search(body):
+                    report.failed += 1
                 continue
             tx_id = record['transaction_id']
             known = best.get(tx_id)
