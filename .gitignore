@@ -70,3 +70,4 @@ data/processed/
 .cxx/
 .kotlin/
 *.idsig
+keystore.properties.example
