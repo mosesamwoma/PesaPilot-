@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 
 object InboxScanner {
     private const val OVERLAP_MS = 3L * 24 * 60 * 60 * 1000
+    private const val CURRENT_REQUEUE_VERSION = 1
 
     fun canRead(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
@@ -20,6 +21,10 @@ object InboxScanner {
         val vault = Vault()
         val store = Store.get(context)
         store.normalizeLegacy(vault)
+        if (settings.requeueVersion < CURRENT_REQUEUE_VERSION) {
+            store.requeueSkipped()
+            settings.requeueVersion = CURRENT_REQUEUE_VERSION
+        }
         val addressFilter = Telephony.Sms.ADDRESS + " LIKE ? OR " + Telephony.Sms.ADDRESS + " LIKE ?"
         val selection = if (since > 0L) "(" + addressFilter + ") AND " + Telephony.Sms.DATE + " > ?" else addressFilter
         val args = if (since > 0L) arrayOf("%MPESA%", "%M-PESA%", since.toString()) else arrayOf("%MPESA%", "%M-PESA%")
