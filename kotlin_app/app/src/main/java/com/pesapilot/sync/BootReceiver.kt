@@ -9,8 +9,10 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val appContext = context.applicationContext
-        if (!AppSettings(appContext).isLinked()) return
+        val settings = AppSettings(appContext)
+        if (!settings.isLinked() && !settings.autoExportEnabled) return
         Scheduler.schedulePeriodic(appContext)
-        Scheduler.syncSoon(appContext)
+        if (settings.isLinked()) Scheduler.syncSoon(appContext)
+        if (settings.autoExportEnabled) Scheduler.exportSoon(appContext)
     }
 }

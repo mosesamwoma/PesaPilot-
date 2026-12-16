@@ -15,12 +15,31 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
     }
 }
 
+class AutoExportWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        if (!AppSettings(applicationContext).autoExportEnabled) return Result.success()
+        return try {
+            if (AutoExport.run(applicationContext)) Result.success() else Result.retry()
+        } catch (e: Exception) {
+            Result.retry()
+        }
+    }
+}
+
 class CatchUpWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
-        if (!AppSettings(applicationContext).isLinked()) return Result.success()
+        val settings = AppSettings(applicationContext)
+        val linked = settings.isLinked()
+        val exporting = settings.autoExportEnabled
+        if (!linked && !exporting) return Result.success()
         return try {
-            InboxScanner.scan(applicationContext)
-            if (SyncEngine.run(applicationContext) == SyncOutcome.RETRY) Result.retry() else Result.success()
+            var retry = false
+            if (exporting && !AutoExport.run(applicationContext)) retry = true
+            if (linked) {
+                InboxScanner.scan(applicationContext)
+                if (SyncEngine.run(applicationContext) == SyncOutcome.RETRY) retry = true
+            }
+            if (retry) Result.retry() else Result.success()
         } catch (e: Exception) {
             Result.retry()
         }
