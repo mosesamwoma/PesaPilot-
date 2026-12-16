@@ -9,8 +9,10 @@ enum class SyncOutcome { OK, RETRY, UNLINKED, FULL, NOT_LINKED }
 
 object SyncEngine {
     private const val BATCH_SIZE = 100
-    private const val MAX_ATTEMPTS = 5
+    private const val MAX_BODY_CHARS = 1000
     private val lock = ReentrantLock()
+
+    private class Entry(val id: String, val message: OutMessage)
 
     fun run(context: Context, budgetMs: Long = 0L): SyncOutcome {
         val deadline = if (budgetMs > 0L) SystemClock.elapsedRealtime() + budgetMs else Long.MAX_VALUE
@@ -45,60 +47,88 @@ object SyncEngine {
                 return SyncOutcome.OK
             }
 
-            val codes = ArrayList<String>()
-            val items = ArrayList<OutMessage>()
-            val undecryptable = ArrayList<String>()
+            val entries = ArrayList<Entry>()
+            val unusable = ArrayList<String>()
             for (row in batch) {
                 val text = vault.decrypt(row.body)?.toString(Charsets.UTF_8)
-                if (text == null) {
-                    undecryptable.add(row.code)
+                if (text == null || text.length > MAX_BODY_CHARS) {
+                    unusable.add(row.id)
                 } else {
-                    codes.add(row.code)
-                    items.add(OutMessage("MPESA", text, row.receivedAtMs))
+                    entries.add(Entry(row.id, OutMessage("MPESA", text, row.receivedAtMs)))
                 }
             }
-            store.setState(undecryptable, 2)
-            if (items.isEmpty()) continue
+            store.setState(unusable, 2)
+            if (entries.isEmpty()) continue
 
-            val result = try {
-                api.send(key, JsonOut.batch(items))
-            } catch (e: Exception) {
-                settings.lastError = "No connection to the server"
+            val stop = send(api, key, entries, store, settings, deadline)
+            if (stop != null) return stop
+        }
+    }
+
+    // Returns null once every entry is settled, or the outcome the whole run should stop with.
+    private fun send(
+        api: ApiClient,
+        key: String,
+        entries: List<Entry>,
+        store: Store,
+        settings: AppSettings,
+        deadline: Long
+    ): SyncOutcome? {
+        if (SystemClock.elapsedRealtime() >= deadline) return SyncOutcome.RETRY
+        val result = try {
+            api.send(key, JsonOut.batch(entries.map { it.message }))
+        } catch (e: Exception) {
+            settings.lastError = "No connection to the server"
+            return SyncOutcome.RETRY
+        }
+
+        val code = result.code
+        when {
+            code == 200 -> {
+                val skipped = ResponseParse.unreadable(result.body)
+                val unreadable = ArrayList<String>()
+                val accepted = ArrayList<String>()
+                for (index in entries.indices) {
+                    if (index in skipped) unreadable.add(entries[index].id) else accepted.add(entries[index].id)
+                }
+                store.setState(accepted, 1)
+                store.setState(unreadable, 2)
+                settings.lastSyncMs = System.currentTimeMillis()
+                settings.lastError = null
+                return null
+            }
+            code == 401 -> {
+                settings.clearLink()
+                settings.notice = "This phone was unlinked. Send \"link\" on WhatsApp to link it again."
+                return SyncOutcome.UNLINKED
+            }
+            code == 409 && ResponseParse.detail(result.body) == "storage_full" -> {
+                settings.storageFull = true
+                settings.lastError = "Your account is full"
+                return SyncOutcome.FULL
+            }
+            code == 429 || code >= 500 -> {
+                settings.lastError = "Server is busy, will retry"
                 return SyncOutcome.RETRY
             }
-
-            when {
-                result.code == 200 -> {
-                    val skipped = ResponseParse.unreadable(result.body)
-                    val unreadable = ArrayList<String>()
-                    val accepted = ArrayList<String>()
-                    for (index in codes.indices) {
-                        if (index in skipped) unreadable.add(codes[index]) else accepted.add(codes[index])
-                    }
-                    store.setState(accepted, 1)
-                    store.setState(unreadable, 2)
-                    settings.lastSyncMs = System.currentTimeMillis()
-                    settings.lastError = null
+            code == 400 || code == 413 || code == 422 -> {
+                // The server rejected the content of this batch. Split it until the one bad message is
+                // found and skip only that one, so a single odd SMS can never hold back (or erase) the rest.
+                if (entries.size == 1) {
+                    store.setState(listOf(entries[0].id), 2)
+                    settings.lastError = "Skipped one message the server could not read"
+                    return null
                 }
-                result.code == 401 -> {
-                    settings.clearLink()
-                    settings.notice = "This phone was unlinked. Send \"link\" on WhatsApp to link it again."
-                    return SyncOutcome.UNLINKED
-                }
-                result.code == 409 && ResponseParse.detail(result.body) == "storage_full" -> {
-                    settings.storageFull = true
-                    settings.lastError = "Your account is full"
-                    return SyncOutcome.FULL
-                }
-                result.code == 429 || result.code >= 500 -> {
-                    settings.lastError = "Server is busy, will retry"
-                    return SyncOutcome.RETRY
-                }
-                else -> {
-                    store.bumpAttempts(codes, MAX_ATTEMPTS)
-                    settings.lastError = "Server refused a batch (code ${result.code})"
-                    return SyncOutcome.RETRY
-                }
+                val middle = entries.size / 2
+                val first = send(api, key, entries.subList(0, middle), store, settings, deadline)
+                if (first != null) return first
+                return send(api, key, entries.subList(middle, entries.size), store, settings, deadline)
+            }
+            else -> {
+                // 403, 404, 405 and the like mean the server address or setup is wrong, not the messages.
+                // Keep everything queued and try again later.
+                settings.lastError = "Server refused the request (code $code), will retry"
+                return SyncOutcome.RETRY
             }
         }
     }

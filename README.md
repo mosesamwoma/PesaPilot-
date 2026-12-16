@@ -16,6 +16,12 @@ Only messages from `MPESA` are ever read. Every other message stays untouched.
 
 The file has one row per message: `code, received_at_ms, received_at, sender, body`, oldest first, UTF-8. Exporting never touches the network. The app does not need to be linked to do this.
 
+## Automatic CSV, no tapping
+
+Tap **Choose auto-save folder** once and pick a folder. From then on PesaSync keeps `pesasync-mpesa-latest.csv` up to date inside it: shortly after every new M-Pesa message, and again every 15 minutes as a safety net. It only rewrites the file when something changed. Point Syncthing, Google Drive or OneDrive at that folder and the file reaches `data/raw` on your computer by itself. The manual export buttons keep working.
+
+If Android takes back access to the folder, the app says so on screen; choose the folder again.
+
 ## Automatic sync to WhatsApp (optional)
 
 A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN). Then:
@@ -32,6 +38,8 @@ A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN
 - **Restart proof.** After a reboot or an app update the schedule starts again by itself.
 - **"Congratulations!" receipts are included.** Messages that begin with `Congratulations!` before the code were previously not recognised and never synced.
 - **One run at a time.** Concurrent runs wait for each other instead of sending the same batch twice.
+- **Fuliza messages are kept.** A Fuliza message carries the same code as the payment it topped up. Earlier versions stored messages by code alone and dropped the second one. Messages are now stored by code plus a fingerprint of the text, and the old queue is upgraded automatically.
+- **One odd message cannot block the rest.** If the server rejects a batch as unreadable, the app splits it until it finds the one bad message and skips only that one.
 
 ### Keeping it running
 
@@ -80,7 +88,8 @@ Keep the keystore safe and out of git. The same one is needed for every future u
 
 - A message the server accepts is marked sent. One it says is not a transaction (a failed payment, a balance check) is marked skipped and not resent.
 - No connection, a busy server (429) or a server error (5xx) stops the run and it is retried with a short growing delay.
-- Any other refusal counts an attempt against those messages. After 5 attempts they are skipped so one bad message cannot block the queue.
+- If the server rejects the content of a batch (400, 413 or 422), the batch is split in halves until the bad message is found and only that message is skipped.
+- Any other refusal (403, 404 and so on) means the server address or setup is wrong, so everything stays queued and is retried.
 - A 401 means the phone was unlinked. The app clears its key and says so.
 - If the account is full, syncing pauses and the screen says why.
 - The app refuses to send anything unless the server address starts with `https://`.
@@ -89,7 +98,7 @@ Keep the keystore safe and out of git. The same one is needed for every future u
 
 - Permissions: `RECEIVE_SMS` and `READ_SMS`, `INTERNET` and `ACCESS_NETWORK_STATE`, plus `RECEIVE_BOOT_COMPLETED` (restart the schedule) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the background-running button). No contacts, location, storage or notification permissions. The CSV is written through Android's save-file picker, so the app has no storage access.
 - Messages from other senders are dropped in memory. The sender must be exactly `MPESA` or `M-PESA`.
-- The local queue is encrypted with a key held in the Android Keystore. The device key is stored encrypted. Backups and device transfer are off.
+- The local queue is encrypted with a key held in the Android Keystore. The device key is stored encrypted. Backups and device transfer are off, and the app trusts only the system certificate store (no user-added certificates, no cleartext).
 - A device key can only add M-Pesa messages and read its own sync status. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
 - Traffic is HTTPS only, redirects are not followed, and replies are size-limited.
 - In the CSV, any field that starts with `=`, `+`, `-`, `@` or a control character gets a leading apostrophe so a spreadsheet cannot run it as a formula.

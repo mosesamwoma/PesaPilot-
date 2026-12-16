@@ -5,16 +5,16 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class StoredMessage(val code: String, val body: ByteArray, val receivedAtMs: Long)
+class StoredMessage(val id: String, val body: ByteArray, val receivedAtMs: Long)
 
 class Counts(val pending: Int, val sent: Int, val unreadable: Int)
 
-class Store private constructor(context: Context) : SQLiteOpenHelper(context, "pesasync.db", null, 1) {
+class Store private constructor(context: Context) : SQLiteOpenHelper(context, "pesasync.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE msgs (" +
-                "code TEXT PRIMARY KEY, " +
+                "id TEXT PRIMARY KEY, " +
                 "body BLOB NOT NULL, " +
                 "received_at INTEGER NOT NULL, " +
                 "state INTEGER NOT NULL DEFAULT 0, " +
@@ -24,18 +24,35 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // Version 1 keyed rows by the M-Pesa code alone, which dropped Fuliza follow-up messages.
+            db.beginTransaction()
+            try {
+                db.execSQL("DROP INDEX IF EXISTS idx_msgs_state")
+                db.execSQL("ALTER TABLE msgs RENAME TO msgs_v1")
+                onCreate(db)
+                db.execSQL(
+                    "INSERT INTO msgs (id, body, received_at, state, attempts) " +
+                        "SELECT code || ':v1', body, received_at, state, attempts FROM msgs_v1"
+                )
+                db.execSQL("DROP TABLE msgs_v1")
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
     }
 
-    fun insertIfNew(code: String, body: ByteArray, receivedAtMs: Long): Boolean {
+    fun insertIfNew(id: String, body: ByteArray, receivedAtMs: Long): Boolean {
         val values = ContentValues()
-        values.put("code", code)
+        values.put("id", id)
         values.put("body", body)
         values.put("received_at", receivedAtMs)
         return writableDatabase.insertWithOnConflict("msgs", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
-    fun has(code: String): Boolean {
-        val cursor = readableDatabase.rawQuery("SELECT 1 FROM msgs WHERE code = ? LIMIT 1", arrayOf(code))
+    fun has(id: String): Boolean {
+        val cursor = readableDatabase.rawQuery("SELECT 1 FROM msgs WHERE id = ? LIMIT 1", arrayOf(id))
         try {
             return cursor.moveToFirst()
         } finally {
@@ -46,7 +63,7 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
     fun pending(limit: Int): List<StoredMessage> {
         val result = ArrayList<StoredMessage>()
         val cursor = readableDatabase.rawQuery(
-            "SELECT code, body, received_at FROM msgs WHERE state = 0 ORDER BY received_at, code LIMIT ?",
+            "SELECT id, body, received_at FROM msgs WHERE state = 0 ORDER BY received_at, id LIMIT ?",
             arrayOf(limit.toString())
         )
         try {
@@ -59,29 +76,14 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
         return result
     }
 
-    fun setState(codes: List<String>, state: Int) {
-        if (codes.isEmpty()) return
+    fun setState(ids: List<String>, state: Int) {
+        if (ids.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
-            for (code in codes) {
-                db.execSQL("UPDATE msgs SET state = ? WHERE code = ?", arrayOf<Any>(state, code))
+            for (id in ids) {
+                db.execSQL("UPDATE msgs SET state = ? WHERE id = ?", arrayOf<Any>(state, id))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    fun bumpAttempts(codes: List<String>, maxAttempts: Int) {
-        if (codes.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            for (code in codes) {
-                db.execSQL("UPDATE msgs SET attempts = attempts + 1 WHERE code = ?", arrayOf<Any>(code))
-            }
-            db.execSQL("UPDATE msgs SET state = 2 WHERE state = 0 AND attempts >= ?", arrayOf<Any>(maxAttempts))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

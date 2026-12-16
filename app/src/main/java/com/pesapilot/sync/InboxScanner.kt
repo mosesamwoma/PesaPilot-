@@ -41,9 +41,10 @@ object InboxScanner {
                 if (!MpesaFilter.isMpesaSender(address)) continue
                 if (date > newest) newest = date
                 val code = MpesaFilter.extractCode(body) ?: continue
-                if (store.has(code)) continue
+                val id = MpesaFilter.messageId(code, body)
+                if (store.has(id)) continue
                 val encrypted = vault.encrypt(body.toByteArray(Charsets.UTF_8))
-                if (store.insertIfNew(code, encrypted, date)) added++
+                if (store.insertIfNew(id, encrypted, date)) added++
             }
             database.setTransactionSuccessful()
         } finally {

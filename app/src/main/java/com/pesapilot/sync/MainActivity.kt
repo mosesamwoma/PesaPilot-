@@ -44,10 +44,23 @@ class MainActivity : AppCompatActivity() {
     private var inboxCount = -1
     private var pendingMode = ExportMode.ALL
 
+    private var lastSignature = ""
+
+    // Redraw only when something on screen would change, so taps and scrolling are never interrupted.
+    private fun signature(): String {
+        val counts = Store.get(this).counts()
+        return listOf(
+            settings.isLinked(), counts.pending, counts.sent, counts.unreadable, settings.lastSyncMs,
+            settings.lastError, settings.storageFull, settings.lastAutoExportMs, settings.exportError,
+            settings.exportTreeUri
+        ).joinToString("|")
+    }
+
     private val refresh = object : Runnable {
         override fun run() {
-            if (settings.isLinked() && hasSmsPermission() && !busy) {
-                render()
+            if (hasSmsPermission() && !busy) {
+                val now = signature()
+                if (now != lastSignature) render()
             }
             handler.postDelayed(this, 3000)
         }
@@ -92,6 +105,10 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Framework result callback, used for the save-file picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_TREE) {
+            if (resultCode == RESULT_OK) saveFolder(data?.data)
+            return
+        }
         if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
         val target = data?.data ?: return
         val mode = pendingMode
@@ -123,12 +140,75 @@ class MainActivity : AppCompatActivity() {
         if (!hasSmsPermission()) return
         val appContext = applicationContext
         background.execute {
-            InboxScanner.scan(appContext)
-            if (AppSettings(appContext).isLinked()) {
-                Scheduler.schedulePeriodic(appContext)
+            val current = AppSettings(appContext)
+            Scheduler.ensure(appContext)
+            if (current.isLinked()) {
+                InboxScanner.scan(appContext)
                 Scheduler.syncSoon(appContext)
             }
+            if (current.autoExportEnabled) AutoExport.run(appContext)
         }
+    }
+
+    private fun chooseFolder() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+            startActivityForResult(intent, REQUEST_TREE)
+        } catch (e: ActivityNotFoundException) {
+            message = "This phone has no folder picker. Use the manual export instead."
+            render()
+        }
+    }
+
+    private fun saveFolder(uri: Uri?) {
+        if (uri == null) return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (e: SecurityException) {
+            message = "Android would not keep access to that folder. Pick a different one."
+            render()
+            return
+        }
+        val previous = settings.exportTreeUri
+        if (previous != null && previous != uri.toString()) {
+            try {
+                contentResolver.releasePersistableUriPermission(
+                    Uri.parse(previous),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+            }
+        }
+        settings.exportTreeUri = uri.toString()
+        Scheduler.ensure(applicationContext)
+        message = "Auto-save is on. Your CSV will refresh by itself in that folder."
+        render()
+        val appContext = applicationContext
+        background.execute { AutoExport.run(appContext) }
+    }
+
+    private fun stopAutoSave() {
+        val previous = settings.exportTreeUri
+        if (previous != null) {
+            try {
+                contentResolver.releasePersistableUriPermission(
+                    Uri.parse(previous),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+            }
+        }
+        settings.exportTreeUri = null
+        message = "Auto-save is off."
+        render()
     }
 
     private fun refreshInboxCount() {
@@ -223,6 +303,7 @@ class MainActivity : AppCompatActivity() {
     private fun color(id: Int): Int = ContextCompat.getColor(this, id)
 
     private fun render() {
+        lastSignature = signature()
         root.removeAllViews()
         root.addView(label("PesaSync", 28f, null, true))
         val note = message
@@ -292,6 +373,32 @@ class MainActivity : AppCompatActivity() {
                 color(R.color.muted)
             )
         )
+        showAutoSave()
+    }
+
+    private fun showAutoSave() {
+        root.addView(heading("Automatic CSV (no tapping)"))
+        val folder = settings.exportTreeUri
+        if (folder == null) {
+            root.addView(
+                label(
+                    "Pick a folder once and PesaSync keeps ${AutoExport.FILE_NAME} up to date inside it after every " +
+                        "new M-Pesa message. Point Syncthing, Google Drive or OneDrive at that folder and it lands in " +
+                        "data/raw on your computer by itself.",
+                    14f,
+                    color(R.color.muted)
+                )
+            )
+            root.addView(action("Choose auto-save folder", !busy) { chooseFolder() })
+            return
+        }
+        val last = settings.lastAutoExportMs
+        val stamp = if (last == 0L) "not yet" else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))
+        root.addView(label("Auto-save is on. Last refreshed: $stamp (${settings.lastAutoExportCount} messages).", 15f, color(R.color.good)))
+        val problem = settings.exportError
+        if (problem != null) root.addView(label(problem, 15f, color(R.color.bad)))
+        root.addView(action("Change folder", !busy) { chooseFolder() })
+        root.addView(action("Turn auto-save off", !busy) { stopAutoSave() })
     }
 
     private fun showKeepRunning() {
@@ -519,6 +626,7 @@ class MainActivity : AppCompatActivity() {
             AppSettings(appContext).clearLink()
             Store.get(appContext).clear()
             Scheduler.cancelAll(appContext)
+            Scheduler.ensure(appContext)
             runOnUiThread {
                 message = "This phone is unlinked."
                 render()
@@ -528,5 +636,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQUEST_EXPORT = 4711
+        private const val REQUEST_TREE = 4712
     }
 }

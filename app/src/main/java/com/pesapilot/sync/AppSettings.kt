@@ -27,11 +27,57 @@ class AppSettings(context: Context) {
     }
 
     fun clearLink() {
-        val exportMs = lastExportMs
-        val exportCount = lastExportCount
-        prefs.edit().clear().commit()
-        prefs.edit().putLong("last_export", exportMs).putInt("last_export_count", exportCount).commit()
+        // Only forget the link. Export settings belong to the CSV feature and survive an unlink.
+        prefs.edit()
+            .remove("key")
+            .remove("name")
+            .remove("full")
+            .remove("error")
+            .remove("last_sync")
+            .remove("notice")
+            .remove("last_scan")
+            .remove("scanned")
+            .commit()
     }
+
+    var exportTreeUri: String?
+        get() = prefs.getString("export_tree", null)
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) editor.remove("export_tree") else editor.putString("export_tree", value)
+            editor.remove("export_fingerprint").remove("export_error")
+            editor.commit()
+        }
+
+    val autoExportEnabled: Boolean get() = exportTreeUri != null
+
+    var exportError: String?
+        get() = prefs.getString("export_error", null)
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) editor.remove("export_error") else editor.putString("export_error", value)
+            editor.apply()
+        }
+
+    var exportFingerprint: String?
+        get() = prefs.getString("export_fingerprint", null)
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) editor.remove("export_fingerprint") else editor.putString("export_fingerprint", value)
+            editor.apply()
+        }
+
+    var lastAutoExportMs: Long
+        get() = prefs.getLong("auto_export_ms", 0L)
+        set(value) {
+            prefs.edit().putLong("auto_export_ms", value).apply()
+        }
+
+    var lastAutoExportCount: Int
+        get() = prefs.getInt("auto_export_count", 0)
+        set(value) {
+            prefs.edit().putInt("auto_export_count", value).apply()
+        }
 
     var notice: String?
         get() = prefs.getString("notice", null)

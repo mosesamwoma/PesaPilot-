@@ -35,6 +35,21 @@ object CsvExport {
         return count
     }
 
+    // Cheap "has anything changed" check: how many M-Pesa messages there are and the newest one's time.
+    fun fingerprint(context: Context): String {
+        var count = 0
+        var newest = 0L
+        query(context, 0L)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                if (!MpesaFilter.isMpesaSender(cursor.getString(0))) continue
+                count++
+                val date = cursor.getLong(2)
+                if (date > newest) newest = date
+            }
+        }
+        return "$count:$newest"
+    }
+
     @Throws(IOException::class)
     fun write(context: Context, target: Uri, sinceMs: Long): ExportResult {
         val cursor = query(context, sinceMs) ?: throw IOException("The SMS inbox could not be read")
