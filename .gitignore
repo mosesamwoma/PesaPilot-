@@ -11,3 +11,5 @@
 *.jks
 *.keystore
 .kotlin/
+*.apk
+*.idsig
