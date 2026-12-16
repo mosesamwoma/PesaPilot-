@@ -19,6 +19,7 @@ object InboxScanner {
         val since = if (full || settings.lastScanMs <= 0L) 0L else settings.lastScanMs - OVERLAP_MS
         val vault = Vault()
         val store = Store.get(context)
+        store.normalizeLegacy(vault)
         val addressFilter = Telephony.Sms.ADDRESS + " LIKE ? OR " + Telephony.Sms.ADDRESS + " LIKE ?"
         val selection = if (since > 0L) "(" + addressFilter + ") AND " + Telephony.Sms.DATE + " > ?" else addressFilter
         val args = if (since > 0L) arrayOf("%MPESA%", "%M-PESA%", since.toString()) else arrayOf("%MPESA%", "%M-PESA%")
