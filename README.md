@@ -1,108 +1,100 @@
 # PesaPilot
 
-**Your M-Pesa, understood.** PesaPilot turns the M-Pesa messages on your phone into answers, charts, budgets, forecasts and alerts. Ask "how much did I spend on food last month?" or "which payments were free?" and get a straight answer from your own numbers.
+**Your M-Pesa, understood.** PesaPilot turns the M-Pesa messages on your phone into plain-English answers, charts, budgets, forecasts and alerts. Ask "how much did I spend on food last month?", "which payments were free?" or "did I use Fuliza?" and get a straight answer from your own numbers.
 
-It comes in two parts that share one parser:
+It is free, open source and self-hosted. Your messages stay on your phone, your computer or a server you control.
 
-- **A private dashboard on your computer.** The PesaSync Android app exports your M-Pesa messages to a CSV file. You copy that file into `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded, no server, no account.
-- **An optional WhatsApp assistant on a server you own.** The same app can also send new transactions to your server as they happen, and you chat with PesaPilot on WhatsApp.
+> PesaPilot is an independent project. It is not made by, endorsed by or affiliated with Safaricom. M-PESA is a trademark of Safaricom PLC.
 
-Both understand money received, money paid, the "Congratulations!" receipts, withdrawals, airtime, paybill and till payments, and the transaction cost on every one of them.
+## Two ways to use it
+
+**On your computer, no server and no account.** The [PesaSync](https://github.com/mosesamwoma/PesaSync) Android app exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
+
+**On WhatsApp, on a server you own.** PesaSync can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
+
+Both use the same parser and the same question engine.
 
 ---
 
-## What you get
+## Features
 
-- **Answers in plain English.** "My last 5 payments", "who sent me the most money", "what did I pay on 4th December", "money in vs money out this month", "my highest balance", "transactions above 1000", "how much did I send to Mary". Typos are forgiven and a name that matches nobody is reported instead of guessed.
-- **Fees, free or charged.** Every transaction states its cost. See total fees, how many payments were free, what withdrawals cost, your biggest charges, and who costs you most in fees.
-- **Fix any category yourself.** Till payments often land in one big Merchants group. Say `categorize Adan as food` and every payment to Adan moves, in every chart, budget and answer, including future payments. Invent your own categories too (`categorize Kamau as church`). Undo with `uncategorize Adan`, review with `category rules`.
-- **Fuliza, tracked properly.** Fuliza top-ups and repayments are recognised, kept out of your spending and income, and their access fees count as a cost. Ask `did I use Fuliza` or `how much do I owe on Fuliza`. Amounts are estimated from the messages on your phone; dial `*234#` for the exact balance.
-- **Reversals are not income.** A reversed payment that comes back to you is listed as a refund, so your income and spending totals stay honest.
-- **More than 40 chart types**, including category pies, trends, heatmaps, calendar, balance over time, weekday and hour patterns, cash flow, forecast and a financial health scorecard.
-- **Budgets and alerts** per category, weekly or monthly.
-- **Forecasts** with Prophet plus a statistical model, and an honest confidence level when history is short.
-- **Anomalies, recurring payments, cash runway and a health score.**
-- **Works without AI.** The built-in engine answers the everyday questions on your own machine. A `GROQ_API_KEY` is optional and only handles open-ended questions such as "is my spending healthy?".
+**Understands M-Pesa the way you do**
+- Money received, money paid, till and paybill payments, sends to people, withdrawals, deposits, airtime and data bundles.
+- "Congratulations!" receipts and multi-part messages.
+- **Fuliza.** Overdraft top-ups and repayments are tracked, kept out of your spending and income, and their fees count as a cost. See how often you used it, what it cost and a rough estimate of what you still owe.
+- **Reversals.** A reversed payment that comes back to you is a refund, not income, so your totals stay honest.
+- Savings moves such as M-Shwari transfers are counted as money moving, not spending.
+
+**Every shilling of cost, free or charged**
+- Total fees, free vs charged transactions, month by month.
+- What withdrawals cost you, your biggest charges, and which recipients cost you most.
+
+**Answers in plain English**
+- "my last 5 payments", "who sent me the most money", "what did I pay on 4th December", "money in vs money out this month", "my highest balance", "transactions above 1000", "which month did I spend the most".
+- Typos are forgiven, and a name that matches nobody is reported instead of guessed.
+- Dates such as `yesterday`, `last friday`, `this month`, `last 10 days`, `in October`, `4/12/26` and `1 to 15 November`.
+- Works fully offline. An optional AI key only adds open-ended advice such as "is my spending healthy?".
+
+**Fix any category yourself**
+- Till payments often land in one big Merchants group. Say `categorize Adan as food` and every payment to Adan moves, in every chart, budget and answer, including future ones.
+- Invent your own categories (`categorize Kamau as church`), undo with `uncategorize Adan`, review with `category rules`.
+
+**Charts and insight**
+- More than 40 chart types: category pies, trends, heatmaps, calendar, balance over time, weekday and hour patterns, cash flow and a financial health scorecard.
+- Forecasts with Prophet plus a statistical model, with an honest confidence label when history is short.
+- Budgets and alerts per category, anomaly detection, recurring payment detection and cash runway.
+- Describe a chart in words in Chart Studio and download it as PNG.
+
+**Built to be safe with money data**
+- Row-level security in PostgreSQL, encrypted identities, PIN protection with lockouts, a read-only SQL sandbox for AI questions, rate limits at every layer. See [Security](#security).
 
 ---
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and the PesaSync app on your Android phone.
+You need Python 3.11 or newer and an Android phone with PesaSync.
 
-1. **On the phone**, open PesaSync, allow SMS access, and tap **Export all M-Pesa messages (CSV)**. Save the file, for example to Downloads.
-2. **Copy the file** to your computer and put it in `data/raw`. You can add more files later; the same transaction found in two files is counted once.
-3. **Run the dashboard:**
+1. On the phone, open PesaSync, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
+2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
+3. Run the dashboard:
 
 ```bash
+git clone https://github.com/mosesamwoma/PesaPilot-.git
+cd PesaPilot-
 pip install -r requirements.txt
 DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.address 127.0.0.1
 ```
 
-4. **To catch up later**, tap **Export only new messages since last export** in the app, copy the new file into `data/raw`, and press **Refresh data** in the dashboard sidebar.
-5. **To skip the copying**, use **Choose auto-save folder** in PesaSync (version 1.3 and newer). The app then keeps `pesasync-mpesa-latest.csv` up to date in that folder after every new M-Pesa message. Point Syncthing, Google Drive or OneDrive at that folder, or sync it straight into `data/raw`, and the dashboard needs only a press of **Refresh data**.
+4. To catch up later, export only the new messages, copy the file into `data/raw` and press **Refresh data**.
 
-Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them.
+**No copying at all:** in PesaSync 1.3 and newer, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
 
-The dashboard refuses to run inside Docker or on a server, and without a password it only answers on `localhost`. CSV files are ignored by git so your messages are never committed by accident.
+Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them. The dashboard refuses to run inside Docker or on a server, and without a password it only answers on `localhost`. CSV files are git-ignored so your messages are never committed by accident.
 
-### The CSV the app writes
-
-One row per M-Pesa message, oldest first, UTF-8, every field quoted:
-
-| Column | Meaning |
-| --- | --- |
-| `code` | M-Pesa transaction code, blank for messages that are not transactions |
-| `received_at_ms` | When the phone received it, milliseconds since 1970 |
-| `received_at` | The same moment in Nairobi time, for reading |
-| `sender` | Always `MPESA` |
-| `body` | The full message text |
-
-The dashboard parses the text itself, so improvements to the parser apply to old exports too.
-
----
-
-## Using the dashboard
+### Pages
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Totals, trend, categories, top recipients for the period you pick |
+| Dashboard | Totals, trend, categories and top recipients for the period you pick |
 | Smart Insights | Health score, recurring payments, cash runway, habits |
-| Fees | Free vs charged, fees by kind and month, most expensive charges |
-| Chart Studio | Describe a chart in words, download it as PNG |
+| Fees | Free vs charged, fees by kind and month, Fuliza cost, reversals |
+| Chart Studio | Describe a chart in words and download it |
 | Forecast | Expected spending for the coming days |
-| Budgets | Set category limits and watch them |
-| Categories | Fix categories with a couple of clicks |
+| Budgets | Category limits and progress |
+| Categories | Fix categories in a few clicks |
 | Ask AI | Ask anything; everyday questions are answered locally |
-| Transactions | Search and filter every transaction |
+| Transactions | Search and filter everything |
 | Anomalies | Unusual payments, with the reason |
 
-If your newest export is more than a week old, the dashboard starts on a longer period automatically and tells you how old the data is.
+### The CSV format
 
-### Questions people ask
-
-```
-how much did I receive this month        how much have I paid in fees
-who sent me the most money               which transactions were free
-how many free transactions this week     what did withdrawals cost me
-biggest fee I paid                       money in vs money out in November
-my last 5 payments                       what was my lowest balance
-how much did I spend on airtime          transactions above 1000
-when did I last pay Adan                 who are my frequent contacts
-compare this month with last month       spending on weekends
-how much do I spend per week             what day do I spend the most
-did I use Fuliza                         any reversals this year
-which month did I spend the most         paid vs received
-categorize Adan as food                  category rules
-```
-
-Periods understood include `today`, `yesterday`, `last friday`, `last weekend`, `this month`, `last 10 days`, `in October`, `4th December`, `4/12/26`, `1 to 15 November` and `all time`. When a question has no period and the last 30 days are empty, PesaPilot answers for all time and says so.
+One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `received_at_ms`, `received_at`, `sender`, `body`. The dashboard parses the text itself, so parser improvements apply to old exports too.
 
 ---
 
-## The WhatsApp assistant (optional, runs on your server)
+## The WhatsApp assistant
 
-A user registers on WhatsApp with an invite code, accepts the consent text and chooses a PIN. They install PesaSync, send `link`, and type the code into the app. From then on the app imports the M-Pesa inbox once and sends each new message as it arrives. There is nothing to paste or upload, and pasted messages are refused with a reminder to delete any PIN that was included.
+A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaSync, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
 ```mermaid
 flowchart LR
@@ -119,14 +111,11 @@ flowchart LR
 | --- | --- |
 | `bot` | Holds the WhatsApp session, forwards direct messages, sends replies and charts. Never touches the database. |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. |
-| `api` | The only public service, behind nginx. Phone sync, the account page and sessions. |
-| `worker` | Saves synced messages, queues the 22:00 daily, weekly and monthly summaries and budget alerts, purges expired data. |
+| `api` | The only public service, behind nginx: phone sync, the account page and sessions. |
+| `worker` | Saves synced messages, queues daily, weekly and monthly summaries and budget alerts, purges expired data. |
 | `migrate` | Creates roles and schema, seeds secrets, runs the admin tool. |
-| `nginx` | Runs on the host. TLS, request and rate limits, proxying. |
 
-PostgreSQL runs on the host, not in Compose.
-
-### What users send
+### What users can send
 
 | Send | Result |
 | --- | --- |
@@ -136,6 +125,7 @@ PostgreSQL runs on the host, not in Compose.
 | `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries (daily at 22:00 Nairobi time) |
 | `set budget food 5000`, `budgets` | Budgets and status |
 | `categorize Adan as food`, `uncategorize Adan`, `category rules` | Fix categories |
+| `did I use Fuliza`, `any reversals` | Fuliza and reversal answers |
 | `anomalies` | Unusual transactions |
 | `dashboard` | Private link to the account page (export or delete your data) |
 | `pin`, `delete`, `help` | Change PIN, erase everything, full list |
@@ -143,29 +133,25 @@ PostgreSQL runs on the host, not in Compose.
 
 ---
 
-## Deploy with Docker
+## Self-host with Docker
 
-**Requirements:** a Linux server with Docker and the Compose plugin, PostgreSQL 13 or newer on the host (with `pgcrypto`), a domain pointing at the server, nginx with certbot, and a phone number for the bot.
+**You need:** a Linux server with Docker and the Compose plugin, PostgreSQL 13 or newer on the host (with `pgcrypto`), a domain pointing at the server, nginx with certbot, and a phone number for the bot.
 
-### 1. Prepare PostgreSQL
+**1. Prepare PostgreSQL**
 
 ```bash
 sudo -u postgres createdb "pesapilot-_db"
 ```
 
-In `postgresql.conf`: `listen_addresses = 'localhost,172.17.0.1'`. In `pg_hba.conf`:
+In `postgresql.conf` set `listen_addresses = 'localhost,172.17.0.1'`, and in `pg_hba.conf` add:
 
 ```conf
 host  pesapilot-_db  all  172.16.0.0/12  scram-sha-256
 ```
 
-```bash
-sudo systemctl reload postgresql
-```
+Reload PostgreSQL and keep port 5432 closed to the internet.
 
-Keep port 5432 closed to the internet.
-
-### 2. Configure
+**2. Configure**
 
 ```bash
 git clone https://github.com/mosesamwoma/PesaPilot-.git
@@ -173,84 +159,54 @@ cd PesaPilot-
 scripts/gen-secrets.sh
 ```
 
-The script writes `.env` (mode 600) with fresh secrets and refuses to overwrite an existing file. It prints one command that sets the database superuser password; run it. Then edit `.env`:
-
-| Set | Value |
-| --- | --- |
-| `PP_PUBLIC_BASE_URL` | your domain with `https://` |
-| `PP_ALLOWED_HOSTS` | the bare domain |
-| `PP_SUPPORT_CONTACT` | shown in the consent message (quote it if it has spaces) |
-| `GROQ_API_KEY` | optional |
-| `BOT_PAIRING_NUMBER` | optional, pair by code instead of QR (digits only) |
+The script writes `.env` (mode 600) with fresh secrets, refuses to overwrite an existing file and prints one command that sets the database superuser password. Run it, then edit `.env`: set `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` and `PP_SUPPORT_CONTACT`, and optionally `GROQ_API_KEY` and `BOT_PAIRING_NUMBER`.
 
 Back up `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` and `PP_INTERNAL_TOKEN`. Without them users cannot be recognised. The three keys must all differ.
 
-### 3. Start
+**3. Start**
 
 ```bash
 docker compose up -d --build
 docker compose logs -f bot
 ```
 
-On first start the bot prints a QR code (or pairing code). In WhatsApp open **Linked devices** and link it. The session survives restarts.
-
-On a 1 to 2 GB server use the low-memory overlay and keep 2 GB of swap:
+On first start the bot prints a QR code (or pairing code). In WhatsApp open **Linked devices** and link it. The session survives restarts. On a 1 to 2 GB server use the low-memory overlay and keep 2 GB of swap:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.lowmem.yml up -d --build
 ```
 
-### 4. nginx and HTTPS
+**4. nginx and HTTPS**
 
-The `api` container publishes on `127.0.0.1:8000` only. Leave `FORWARDED_ALLOW_IPS` empty.
-
-The shipped `nginx.conf` is HTTP-only for initial setup. For an existing Certbot-managed site, do not overwrite its active config with this file; merge the location rules while preserving its HTTPS server block and certificate directives.
-
-For the existing production site that proxies to `127.0.0.1:8010`, apply the rate-limit change to its active PesaPilot file without replacing its TLS configuration. Run these once after pulling:
-
-```bash
-sudo cp -a /etc/nginx/sites-available/pesapilot /etc/nginx/sites-available/pesapilot.before-rate-limit-fix
-sudo sed -i 's/limit_req zone=pesapilot burst=30 nodelay;/limit_req zone=pesapilot burst=30;/' /etc/nginx/sites-available/pesapilot
-sudo sed -i '/limit_req zone=pesapilot burst=30;/a\        limit_req_status 429;' /etc/nginx/sites-available/pesapilot
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-This keeps the site's existing HTTPS certificate and `127.0.0.1:8010` proxy settings.
-
-For a new HTTP-only install, use the shipped config:
+The `api` container publishes on `127.0.0.1:8000` only. Use the shipped `nginx.conf` as your starting point, set `server_name` to your domain and get a certificate:
 
 ```bash
 sudo cp nginx.conf /etc/nginx/sites-available/pesapilot
 sudo ln -s /etc/nginx/sites-available/pesapilot /etc/nginx/sites-enabled/
-# edit server_name to your domain
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d pesapilot.example.com
-```
-
-The shipped config answers nothing for requests that are not addressed to your domain, rate-limits phone linking and sync more tightly than everything else, caps bodies at 1 MB, allows only GET, POST, DELETE and HEAD, hides docs and dotfiles, returns 404 for `/internal/`, and overwrites `X-Forwarded-For` so clients cannot fake their address. It does not add security headers because the application already sends HSTS, CSP, frame, referrer and content-type headers, and a second copy would conflict.
-
-```bash
 curl -fsS https://pesapilot.example.com/healthz
 ```
 
-Never publish the api as `8000:8000` or set `FORWARDED_ALLOW_IPS=*` while the port is public.
+If you already have a certbot-managed site, merge the location rules into it instead of overwriting its HTTPS configuration. The shipped config answers nothing for other hostnames, rate-limits phone linking and sync more tightly than everything else, caps bodies at 1 MB, allows only GET, POST, DELETE and HEAD, hides docs and dotfiles, returns 404 for `/internal/` and overwrites `X-Forwarded-For` so clients cannot fake their address. Never publish the api as `8000:8000` or set `FORWARDED_ALLOW_IPS=*` while the port is public.
 
-### 5. Invite people
+**5. Invite people**
 
 ```bash
-docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Name"
+docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Moses"
 ```
 
-### 6. Update
+**6. Update**
 
 ```bash
+./scripts/backup.sh
 git pull
 docker compose up -d --build
 ```
 
-The schema upgrade is automatic and keeps existing rows. `schema/0001_init.sql` is the only schema file and every statement in it is safe to run again; when its checksum changes `migrate` re-applies it. This release adds the category-fix table, trigger and functions this way, and a nullable `auto_category` column so a fix can be undone. Back up before upgrading.
+The schema upgrade is automatic and keeps existing rows: `schema/0001_init.sql` is the only schema file, every statement in it is safe to run again, and `migrate` re-applies it when its checksum changes. Back up before upgrading.
 
-### Everyday commands
+**Everyday commands**
 
 ```bash
 alias pp-admin='docker compose run --rm migrate admin'
@@ -262,13 +218,7 @@ pp-admin reset-pin --user <first 8 characters of the id>
 ./scripts/backup.sh
 ```
 
-`scripts/backup.sh` writes a verified, owner-only dump to `~/pesapilot-backups` and keeps the newest 14. Schedule it with `crontab -e`:
-
-```cron
-30 2 * * * /home/youruser/PesaPilot-/scripts/backup.sh >> /home/youruser/pesapilot-backup.log 2>&1
-```
-
-Keep one copy off the server, store the keys from `.env` separately from the dumps, and test a restore once.
+`scripts/backup.sh` writes a verified, owner-only dump to `~/pesapilot-backups` and keeps the newest 14. Schedule it with `crontab -e`, keep one copy off the server, store the keys from `.env` separately from the dumps, and test a restore once.
 
 ---
 
@@ -299,39 +249,36 @@ Everything lives in `.env` (see `.env.example`).
 
 Any single layer can fail, so each one limits what the next has to trust.
 
-- **Your computer.** The dashboard reads local files only (the only thing that can leave your computer is a question's text if you set `GROQ_API_KEY`), refuses to run on a server, locks out repeated wrong passwords, and writes its small state files with owner-only permissions through atomic replace. CSV loading caps file size and count, ignores symlinks that point outside the folder, and treats every field as untrusted text.
-- **The phone.** PesaSync stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. The device key is stored encrypted, backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas. Exports go only where you choose to save them.
+- **Your computer.** The dashboard reads local files only (the one thing that can leave is a question's text if you set `GROQ_API_KEY`), refuses to run on a server, locks out repeated wrong passwords and writes its state files with owner-only permissions. CSV loading caps file size and count, ignores symlinks that point outside the folder and treats every field as untrusted text.
+- **The phone.** PesaSync stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. Backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas.
 - **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused.
-- **Isolation.** PostgreSQL row-level security separates every user. API and worker roles are not owners and cannot bypass it. Sensitive operations are `SECURITY DEFINER` functions with a pinned `search_path`. The category-fix functions only touch the signed-in user's rows.
-- **Questions to SQL.** Generated SQL runs at temperature zero through a pattern allow list, read-only, with a timeout, as a role that reads two tables under row-level security. The offline dashboard never runs generated SQL at all.
-- **Network.** Only nginx is public. `core` and `worker` publish nothing. Bodies are capped, hosts allow-listed, rate limits apply per user and per address, and phone linking has its own stricter limit.
+- **Isolation.** PostgreSQL row-level security separates every user. API and worker roles are not owners and cannot bypass it. Sensitive operations are `SECURITY DEFINER` functions with a pinned `search_path`.
+- **Questions to SQL.** Generated SQL runs at temperature zero through a pattern allow list, read-only, with a timeout, as a role that reads two tables under row-level security. The offline dashboard never runs generated SQL.
+- **Network.** Only nginx is public. `core` and `worker` publish nothing. Bodies are capped, hosts allow-listed, and rate limits apply per user and per address.
 - **Containers.** Non-root, all capabilities dropped, read-only filesystems, `no-new-privileges`, resource limits. Secrets live only in `.env`, and logs are scrubbed.
 
-Residual risks: WhatsApp access through Baileys is unofficial and the number can be banned; anyone who controls both a user's WhatsApp and PIN is that user; and anyone who can send an SMS can make it look like it came from `MPESA`, so a forged message can add a fake transaction to that person's own numbers.
+**Residual risks:** WhatsApp access through Baileys is unofficial and the number can be banned. Anyone who controls both a user's WhatsApp and PIN is that user. Anyone who can send an SMS can make it look like it came from `MPESA`, so a forged message can add a fake transaction to that person's own numbers.
+
+**Found a vulnerability?** Please do not open a public issue. Use the repository's **Security** tab and choose **Report a vulnerability** to tell the maintainer privately, and allow a reasonable time to fix it before disclosing.
 
 ---
 
+## How well does it work?
 
-## Verification
-
-Checked against a real phone export of 3,619 M-Pesa messages:
+Checked against a real phone export of 3,683 M-Pesa messages:
 
 | Check | Result |
 | --- | --- |
-| Transactions found | 3,343 |
-| Messages skipped as not transactions | 276 (balance checks, failures, notices) |
-| Same transactions in two overlapping exports | counted once |
-| Fees found | KES 1,714 across 94 charged payments, 2,578 free |
-| CSV written by the Kotlin app code, read by Python | identical transactions, amounts and fees |
-| Category fix on 196 till payments | applied, survived re-ingest, undone cleanly |
-| Fifty everyday questions | all answered by the built-in engine |
-| All 10 dashboard pages | no errors |
-| 47 chart types, light and dark | all render |
+| Transactions found | 3,405, including 1 Fuliza top-up, 1 Fuliza repayment and 5 reversals |
+| Messages skipped as not transactions | 278 (balance checks, failed attempts, notices) |
+| Same transactions in overlapping exports | counted once |
+| Phone-to-server path on PostgreSQL 16 | identical rows, amounts and fees as the local parse; re-sending changes nothing |
+| Schema upgrade | applies on a fresh and an existing database, and can be re-run |
+| Dashboard | all 10 pages load without errors on real data |
 | Prophet forecast | runs, with an honest low-confidence label |
-| PostgreSQL 16 schema, fresh and upgrade | applies and re-applies |
-| Android sources | compile with Kotlin 2.0.21 against the Android API |
+| Everyday questions | a battery of about 80 answered by the built-in engine |
 
-**Not covered:** a live Groq call (the model path was tested with a stand-in), a live WhatsApp session, a Docker build, certificate issuance, and running the Android app on a physical phone. Test SMS delivery on your own handset before relying on it.
+**Not covered:** a live Groq call (the model path was tested with a stand-in), a live WhatsApp session, a Docker build in CI and certificate issuance. Test SMS delivery on your own phone before relying on it.
 
 ## Troubleshooting
 
@@ -345,12 +292,3 @@ Checked against a real phone export of 3,619 M-Pesa messages:
 | No QR code | `docker compose logs -f bot`, and reset the WhatsApp link if stale |
 | Host error | `PP_ALLOWED_HOSTS` is missing the host you are using |
 | Users unrecognised after editing `.env` | A key or token changed; restore the originals |
-
-## Limits worth knowing
-
-- Categories come from the recipient and the wording. Till payments with no recognisable name go to Merchants, payments to phone numbers go to Personal. That is exactly what category fixes are for.
-- A reversal is shown as the money moving back, so a reversed payment still counts as spending and the reversal as received.
-- Fuliza messages are ignored on purpose.
-- Forgotten PIN: an administrator runs `pp-admin reset-pin`. There is no self-service reset.
-- iPhone is not supported, because iOS gives apps no access to SMS.
-- Very large accounts (100,000 transactions) make charts and forecasts slow; heavy requests are limited to three at a time.
