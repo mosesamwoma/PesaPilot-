@@ -8,7 +8,7 @@ It is free, open source and self-hosted. Your messages stay on your phone, your 
 
 ## Two ways to use it
 
-**On your computer, no server and no account.** The [PesaSync](https://github.com/mosesamwoma/PesaSync) Android app exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
+**On your computer, no server and no account.** The PesaSync Android app (download the APK from the [Releases](https://github.com/mosesamwoma/PesaPilot-/releases) page) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
 
 **On WhatsApp, on a server you own.** PesaSync can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
 
@@ -52,7 +52,7 @@ Both use the same parser and the same question engine.
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and an Android phone with PesaSync.
+You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The app itself is not open source; it is distributed only as a signed APK.
 
 1. On the phone, open PesaSync, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
 2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
@@ -93,6 +93,8 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 ---
 
 ## The WhatsApp assistant
+
+> The released PesaSync APK sends to the maintainer's PesaPilot server only. CSV export works for everyone and needs no server. If you run your own server, the released app cannot be pointed at it.
 
 A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaSync, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
