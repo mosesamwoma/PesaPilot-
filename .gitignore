@@ -69,3 +69,4 @@ data/processed/
 .externalNativeBuild/
 .cxx/
 .kotlin/
+*.idsig
