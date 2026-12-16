@@ -13,6 +13,8 @@ from src.groq_client import GroqClient
 from src.security import sanitize_for_prompt
 from src.sql_guard import is_safe_select_sql
 from src import forecasting
+from src import fuliza as fuliza_tools
+from src import savings as savings_tools
 from src import anomaly_detector
 from src import insights as insight_engine
 from src import budget_monitor
@@ -179,6 +181,24 @@ class MpesaAnalyzer:
                     f" ({cost_pct:.1f}% of total spending) — this is money lost to charges, "
                     f"not to purchases, and is worth calling out separately when relevant."
                 )
+
+            scoped = self.get_frame(days)
+            fz = fuliza_tools.summarize(scoped)
+            if fz['borrows']:
+                state = 'cleared' if fz['cleared'] else f"about KES {fz['outstanding']:,.0f} still owed"
+                lines.append(
+                    f"Fuliza (overdraft loan, not income): used {fz['borrows']} time(s), borrowed KES {fz['borrowed']:,.0f}, "
+                    f"estimated cost KES {fz['total_cost']:,.0f}, {state}."
+                )
+            sv = savings_tools.summarize(scoped)
+            if sv['deposits'] or sv['withdrawals']:
+                lines.append(
+                    f"M-Shwari savings moves (not spending): in KES {sv['moved_in']:,.0f}, out KES {sv['moved_out']:,.0f}, "
+                    f"net saved KES {sv['net_saved']:,.0f}."
+                )
+            refunds = fuliza_tools.refunds_summary(scoped)
+            if refunds['count']:
+                lines.append(f"Reversals credited back (refunds, not income): {refunds['count']} totalling KES {refunds['total']:,.0f}.")
 
             if category_data and total_spent > 0:
                 cat_lines = []

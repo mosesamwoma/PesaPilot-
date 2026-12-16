@@ -41,11 +41,27 @@ def summarize(frame: pd.DataFrame) -> Dict:
     out['access_fees'] = round(float(borrow['transaction_cost'].sum()), 2)
     out['repaid'] = round(float(repay['amount'].sum()), 2)
     owed = out['borrowed'] + out['access_fees']
-    out['outstanding'] = round(max(0.0, owed - out['repaid']), 2)
     # Daily maintenance fees are not in the borrow SMS; they show up as repayments larger than what
     # was borrowed plus the access fee.
-    out['extra_fees'] = round(max(0.0, out['repaid'] - owed), 2)
+    # Only repayments from the first visible borrow onwards can be matched against what was borrowed.
+    # A repayment of Fuliza taken before your oldest message says nothing about fees.
+    if borrow.empty:
+        matched_repaid = 0.0
+    else:
+        matched_repaid = float(repay[repay['timestamp'] >= borrow['timestamp'].min()]['amount'].sum())
+    out['extra_fees'] = round(max(0.0, matched_repaid - owed), 2)
     out['total_cost'] = round(out['access_fees'] + out['extra_fees'], 2)
+    # "Fully pay" repayments reset the balance to exactly zero, so only count what happened after the
+    # last one. That keeps the figure right even if you borrowed before your oldest message.
+    cleared_rows = repay[repay['recipient'].astype(str).str.contains('cleared', case=False, na=False)]
+    cutoff = pd.Timestamp(cleared_rows['timestamp'].max()) if not cleared_rows.empty else None
+    if cutoff is not None:
+        borrow_after = borrow[borrow['timestamp'] > cutoff]
+        repay_after = repay[repay['timestamp'] > cutoff]
+    else:
+        borrow_after, repay_after = borrow, repay
+    owing = float(borrow_after['amount'].sum() + borrow_after['transaction_cost'].sum()) - float(repay_after['amount'].sum())
+    out['outstanding'] = round(max(0.0, owing), 2)
     out['cleared'] = out['outstanding'] < 0.5
     out['biggest'] = float(borrow['amount'].max()) if not borrow.empty else 0.0
     both = pd.concat([borrow, repay])
@@ -61,8 +77,12 @@ def _day(ts) -> str:
     return pd.Timestamp(ts).strftime('%d %b %Y')
 
 
-def describe(frame: pd.DataFrame, label: str = 'all time') -> str:
+def describe(frame: pd.DataFrame, label: str = 'all time', full: Optional[pd.DataFrame] = None) -> str:
     s = summarize(frame)
+    if full is not None:
+        # What you owe now depends on everything that happened, not just the period asked about.
+        s['outstanding'] = summarize(full)['outstanding']
+        s['cleared'] = s['outstanding'] < 0.5
     if s['borrows'] == 0 and s['repayments'] == 0:
         return ('I found no Fuliza activity in your messages. Fuliza SMS appear only when M-Pesa tops up a '
                 'payment from your overdraft limit, so if you have not used it that is a good sign.')

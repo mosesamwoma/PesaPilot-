@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from src.frames import DAY_ORDER, daily_spend
+from src.frames import DAY_ORDER, daily_spend, newest_balance
 from src.security import sanitize_for_prompt
 from src.timeutil import today_nairobi
 
@@ -31,10 +31,8 @@ def _window(df: pd.DataFrame, start: date, end: date) -> pd.DataFrame:
 
 
 def latest_balance(df: pd.DataFrame) -> Optional[float]:
-    if df.empty or 'balance' not in df.columns:
-        return None
-    known = df.dropna(subset=['balance'])
-    return float(known.iloc[-1]['balance']) if not known.empty else None
+    newest = newest_balance(df)
+    return newest[1] if newest else None
 
 
 def history_days(df: pd.DataFrame) -> int:

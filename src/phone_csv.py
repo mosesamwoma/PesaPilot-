@@ -35,12 +35,15 @@ class LoadReport:
     duplicates: int = 0
     wrong_sender: int = 0
     failed: int = 0
+    balance_checks: int = 0
     problems: List[str] = field(default_factory=list)
 
     def summary(self) -> str:
         parts = [f'{self.transactions:,} transactions from {len(self.files)} file(s)']
         if self.duplicates:
             parts.append(f'{self.duplicates:,} repeats ignored')
+        if self.balance_checks:
+            parts.append(f'{self.balance_checks:,} balance checks used only to keep your balance current')
         if self.not_transactions:
             parts.append(f'{self.not_transactions:,} messages that are not transactions skipped'
                          + (f' ({self.failed:,} failed or cancelled attempts)' if self.failed else ''))
@@ -148,7 +151,8 @@ def load_folder(folder: str | os.PathLike) -> tuple[pd.DataFrame, LoadReport]:
                 continue
             best[tx_id] = record
 
-    report.transactions = len(best)
+    report.balance_checks = sum(1 for record in best.values() if record.get('type') == 'balance')
+    report.transactions = len(best) - report.balance_checks
     if not best:
         return pd.DataFrame(), report
     frame = pd.DataFrame(list(best.values()))

@@ -107,6 +107,19 @@ class MpesaParser:
         r'your\s+outstanding\s+fuliza', re.IGNORECASE,
     )
 
+    _BALANCE_CHECK_RE = re.compile(
+        r'account\s+balance\s+was\s*:?\s*m-?pesa\s+account\s*:?\s*' + _AMT, re.IGNORECASE,
+    )
+    _COST_RE = re.compile(r'transaction\s+cost\s*,?\s*' + _AMT, re.IGNORECASE)
+    _WALLET_BALANCE_RE = re.compile(r'm-?pesa\s+(?:account\s+)?balance\s+is\s+' + _AMT, re.IGNORECASE)
+    # Safaricom's documented M-Shwari messages:
+    #   "Confirmed. Ksh.1,000 transferred to M-Shwari account on 12/3/26 at 10:00 AM. M-PESA Balance is ..."
+    #   "Confirmed. You have transferred Ksh. 1,000 from your M-Shwari account on ..."
+    _SAVINGS_OUT_RE = re.compile(_AMT + r'\s+transferred\s+to\s+m-?shwari', re.IGNORECASE)
+    _SAVINGS_IN_RE = re.compile(
+        r'you\s+have\s+transferred\s+' + _AMT + r'\s+from\s+your\s+m-?shwari', re.IGNORECASE,
+    )
+
     _MPESA_SENDERS = frozenset({'mpesa', 'mpesajumbe'})
 
     @classmethod
@@ -140,6 +153,38 @@ class MpesaParser:
         # gets its own deterministic id (still 10 characters of A-Z0-9, safe to re-import).
         return 'FZ' + hashlib.sha1(parent_code.encode('ascii', 'ignore')).hexdigest()[:8].upper()
 
+    def _build_balance_or_savings_record(self, body: str) -> Optional[dict]:
+        code = self._extract_transaction_id(body)
+        if code is None:
+            return None
+        check = self._BALANCE_CHECK_RE.search(body)
+        if check:
+            shown = self._money(check.group(1))
+            if shown is None or shown < 0:
+                return None
+            cost = self._COST_RE.search(body)
+            return {
+                'transaction_id': code, 'amount': shown if shown > 0 else 0.01, 'balance': shown,
+                'transaction_cost': (self._money(cost.group(1)) or 0.0) if cost else 0.0,
+                'type': 'balance', 'recipient': 'Balance check', 'merchant_category': 'other',
+                'phone': None, 'body': body,
+            }
+        for pattern, kind in ((self._SAVINGS_OUT_RE, 'savings_out'), (self._SAVINGS_IN_RE, 'savings_in')):
+            match = pattern.search(body)
+            if not match:
+                continue
+            amount = self._money(match.group(1))
+            if not amount or amount <= 0:
+                return None
+            wallet = self._WALLET_BALANCE_RE.search(body)
+            return {
+                'transaction_id': code, 'amount': amount,
+                'balance': self._money(wallet.group(1)) if wallet else None,
+                'transaction_cost': 0.0, 'type': kind, 'recipient': 'M-Shwari',
+                'merchant_category': 'savings', 'phone': None, 'body': body,
+            }
+        return None
+
     def _build_fuliza_record(self, body: str) -> Optional[dict]:
         code = self._extract_transaction_id(body)
         if code is None:
@@ -149,9 +194,13 @@ class MpesaParser:
             amount = self._money(repay.group(1))
             if not amount or amount <= 0:
                 return None
+            wallet = self._WALLET_BALANCE_RE.search(body)
+            cleared = bool(re.search(r'\bfully\s+pay', body, re.IGNORECASE))
             return {
-                'transaction_id': code, 'amount': amount, 'balance': self._extract_balance(body),
-                'transaction_cost': 0.0, 'type': 'fuliza_repay', 'recipient': 'Fuliza M-Pesa',
+                'transaction_id': code, 'amount': amount,
+                'balance': self._money(wallet.group(1)) if wallet else self._extract_balance(body),
+                'transaction_cost': 0.0, 'type': 'fuliza_repay',
+                'recipient': 'Fuliza M-Pesa (cleared)' if cleared else 'Fuliza M-Pesa',
                 'merchant_category': 'fuliza', 'phone': None, 'body': body,
             }
         borrow = self._FULIZA_BORROW_RE.search(body)
@@ -169,6 +218,9 @@ class MpesaParser:
         return None
 
     def _build_record(self, body: str) -> Optional[dict]:
+        special = self._build_balance_or_savings_record(body)
+        if special is not None:
+            return special
         fuliza = self._build_fuliza_record(body)
         if fuliza is not None:
             return fuliza

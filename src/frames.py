@@ -77,7 +77,38 @@ def build_frame(rows: Iterable[Dict]) -> pd.DataFrame:
     df['recipient_key'] = df['recipient'].map(recipient_key)
 
     df = df.sort_values('timestamp', kind='stable').reset_index(drop=True)
-    return df[FRAME_COLUMNS]
+    return _split_balance_checks(df[FRAME_COLUMNS])
+
+
+def _split_balance_checks(df: pd.DataFrame) -> pd.DataFrame:
+    """Balance enquiries are snapshots, not payments. They are removed from the frame so they never
+    count as transactions, but the newest one is remembered so the latest balance stays accurate.
+    A balance enquiry that was charged a fee stays, so the cost is not lost."""
+    checks = df['type'] == 'balance'
+    if not checks.any():
+        return df
+    snapshots = df[checks & df['balance'].notna()].sort_values('timestamp', kind='stable')
+    latest = None
+    if not snapshots.empty:
+        last = snapshots.iloc[-1]
+        latest = (pd.Timestamp(last['timestamp']), float(last['balance']))
+    out = df[~(checks & (df['transaction_cost'] <= 0))].reset_index(drop=True)
+    out.attrs['balance_check'] = latest
+    return out
+
+
+def newest_balance(df: pd.DataFrame):
+    """(timestamp, balance) of the most recent balance known, from a payment or a balance enquiry."""
+    best = None
+    if df is not None and not df.empty and 'balance' in df.columns:
+        known = df.dropna(subset=['balance'])
+        if not known.empty:
+            last = known.sort_values('timestamp', kind='stable').iloc[-1]
+            best = (pd.Timestamp(last['timestamp']), float(last['balance']))
+    check = getattr(df, 'attrs', {}).get('balance_check') if df is not None else None
+    if check is not None and (best is None or check[0] >= best[0]):
+        best = check
+    return best
 
 
 def spend_only(df: pd.DataFrame) -> pd.DataFrame:

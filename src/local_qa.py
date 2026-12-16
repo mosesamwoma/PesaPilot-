@@ -6,7 +6,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
-from src import fuliza as fuliza_tools
+from src import fuliza as fuliza_tools, savings as savings_tools
+from src.frames import newest_balance
 from src.chat_common import CATEGORY_SYNONYMS
 from src.nlp_dates import Period, resolve_period
 from src.timeutil import now_nairobi, today_nairobi
@@ -97,6 +98,11 @@ _EXPLICIT_FEE_RE = re.compile(
 from src.parse_sms import MpesaParser as _P
 BRAND_WORDS = set(_P._SUBSTRING_KEYWORDS)
 _FULIZA_RE = re.compile(r"\bfuliza\b|\boverdraft\b|\boverdrawn\b|\bover\s*draw")
+_SAVINGS_RE = re.compile(r"\bm-?shwari\b|\bmshwari\b|\b(?:to|from|into)\s+(?:my\s+)?savings\b|\bsavings\s+account\b")
+_SUGGEST_RE = re.compile(
+    r"\b(?:suggest|recommend)\b.*\bcategor\w*|\buncategor\w*\s+(?:payments?|transactions?|spending|ones|recipients?|merchants?)\b|\bnot\s+categor\w*|\bunsorted\b|"
+    r"\bwhat\s+(?:should|can)\s+i\s+(?:categor\w*|sort|fix)\b|\bhelp\s+me\s+(?:categor\w*|sort)\b"
+)
 _REFUND_RE = re.compile(r"\b(?:reversals?|reversed|refunds?|refunded)\b")
 _LAST_RE = re.compile(r"\b(?:last|latest|recent|recently|newest|previous)\b")
 _FIRST_RE = re.compile(r"\b(?:first|earliest|oldest|very\s+first|initial)\b")
@@ -405,6 +411,32 @@ def _direction_frame(frame: pd.DataFrame, direction: Optional[str], default: Opt
     return frame, 'any'
 
 
+def _suggest_categories_text(frame: pd.DataFrame) -> str:
+    spend = frame[frame['is_spend']] if not frame.empty else frame
+    if spend.empty:
+        return 'There is nothing to sort yet.'
+    loose = spend[spend['merchant_category'].isin(['merchants', 'personal', 'other'])]
+    if loose.empty:
+        return 'Everything is already sorted into a category. Nice and tidy.'
+    grouped = (loose.groupby('recipient_key')
+               .agg(name=('recipient', lambda s: s.mode().iloc[0]), total=('amount', 'sum'), times=('amount', 'size'))
+               .reset_index().sort_values('total', ascending=False))
+    grouped = grouped[~grouped['name'].str.lower().str.contains('unknown|balance check|fuliza|reversal', regex=True)]
+    total_loose = float(loose['amount'].sum())
+    picks = grouped.head(5)
+    if picks.empty:
+        return 'Everything that is not sorted is too varied to suggest anything.'
+    covered = float(picks['total'].sum())
+    lines = [f"{_kes(total_loose)} of your spending is not sorted into a real category yet. "
+             f"These {len(picks)} cover {_kes(covered)} of it:", '']
+    for _, row in picks.iterrows():
+        lines.append(f"- {row['name']}: {_kes(float(row['total']))} over {int(row['times'])} payment{'s' if row['times'] != 1 else ''}")
+    first = str(picks.iloc[0]['name'])
+    lines.append('')
+    lines.append(f'Fix one by saying, for example: categorize {first} as food')
+    return '\n'.join(lines)
+
+
 def _tx_line(row: pd.Series) -> str:
     amount = float(row['amount'])
     received = bool(row['is_income'])
@@ -419,6 +451,12 @@ def _tx_line(row: pd.Series) -> str:
             head += f' (fee {_kes(fee, True)})'
     elif kind == 'fuliza_repay':
         head = f'-{_kes(amount, amount % 1 != 0)} used to repay Fuliza'
+    elif kind == 'savings_out':
+        head = f'{_kes(amount, amount % 1 != 0)} moved to M-Shwari savings'
+    elif kind == 'savings_in':
+        head = f'{_kes(amount, amount % 1 != 0)} moved from M-Shwari savings to M-Pesa'
+    elif kind == 'balance':
+        head = f'Balance check (fee {_kes(float(row.get("transaction_cost") or 0), True)})'
     elif received:
         head = f'+{_kes(amount, amount % 1 != 0)} from {who}'
     elif str(row['type']) == 'airtime':
@@ -610,15 +648,26 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         if _COUNT_RE.search(q) and not scoped_frame.empty:
             s = fuliza_tools.summarize(scoped_frame)
             return QAResult(f"You used Fuliza {s['borrows']} time(s) {_when(window.label)}.", 'fuliza')
-        return QAResult(fuliza_tools.describe(scoped_frame, window.label), 'fuliza')
+        return QAResult(fuliza_tools.describe(scoped_frame, window.label, full=frame), 'fuliza')
 
     if _REFUND_RE.search(q):
         window = period or Period(None, None, 'all time')
         return QAResult(fuliza_tools.describe_refunds(_apply_period(frame, window), window.label), 'refunds')
 
+    if _SAVINGS_RE.search(q):
+        window = period or Period(None, None, 'all time')
+        return QAResult(savings_tools.describe(_apply_period(frame, window), window.label), 'savings')
+
+    if _SUGGEST_RE.search(q):
+        return QAResult(_suggest_categories_text(frame), 'suggest')
+
     if re.search(r'\b(?:failed|declined|unsuccessful|insufficient|cancelled|canceled)\b', q) and re.search(r'\b(?:transactions?|payments?|attempts?)\b', q):
-        return QAResult('I only keep completed transactions, so I cannot count failed or cancelled attempts here. '
-                        'The PesaPilot dashboard on your computer shows how many failed messages are in your export.', 'failed')
+        failed = getattr(frame, 'attrs', {}).get('failed_attempts')
+        if failed is None:
+            return QAResult('Failed and cancelled attempts are not saved on the server, so I cannot count them here. '
+                            'The PesaPilot dashboard on your computer counts them from your CSV export.', 'failed')
+        return QAResult(f'I found {int(failed):,} failed or cancelled attempts in your messages (wrong PIN, not enough '
+                        'money, cancelled prompts and similar). They never moved any money.', 'failed')
 
     if re.search(r'\b(?:which|what)\s+month\b', q) and (_MOST_RE.search(q) or _SMALLEST_RE.search(q)):
         base, kind = _direction_frame(frame, direction, 'out')
@@ -634,7 +683,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
 
     if _BALANCE_RE.search(q) and not recipients:
         with_balance = frame.dropna(subset=['balance'])
-        if with_balance.empty:
+        if with_balance.empty and newest_balance(frame) is None:
             return QAResult('I could not find a balance in your messages yet.', 'balance')
         if (_BIGGEST_RE.search(q) or _SMALLEST_RE.search(q)) and not re.search(r'\bnow\b|\bcurrent', q):
             window = period or Period(None, None, 'all time')
@@ -645,8 +694,10 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             row = in_window.loc[in_window['balance'].idxmax() if want_high else in_window['balance'].idxmin()]
             word = 'highest' if want_high else 'lowest'
             return QAResult(f'Your {word} M-Pesa balance {_when(window.label)} was {_kes(float(row["balance"]), True)} on {_fmt_when(row["timestamp"])}.', 'balance')
-        last = with_balance.sort_values('timestamp').iloc[-1]
-        return QAResult(f'Your M-Pesa balance is {_kes(float(last["balance"]), True)} as of {_fmt_when(last["timestamp"])}.', 'balance')
+        newest = newest_balance(frame)
+        stamp, value = newest if newest else (pd.Timestamp(with_balance.sort_values('timestamp').iloc[-1]['timestamp']),
+                                              float(with_balance.sort_values('timestamp').iloc[-1]['balance']))
+        return QAResult(f'Your M-Pesa balance is {_kes(value, True)} as of {_fmt_when(stamp)}.', 'balance')
 
     if _FLOW_RE.search(q) and not recipients and not category:
         return _net_text(frame, period, today)

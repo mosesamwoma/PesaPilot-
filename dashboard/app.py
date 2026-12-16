@@ -21,7 +21,7 @@ from src import assistant, chart_generator, insights as insight_engine
 from src.analyzer import MpesaAnalyzer
 from src.chart_types import RENDERERS
 from src.chat_common import clean_response
-from src import fuliza as fuliza_tools, phone_csv
+from src import fuliza as fuliza_tools, phone_csv, savings as savings_tools, statement
 from src.parse_sms import MpesaParser
 from src.category_rules import resolve_category
 from src.database import LocalFileDB
@@ -134,7 +134,9 @@ def period_label(days: Optional[int]) -> str:
 def _load_analyzer(signature: str) -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
     frame, report = phone_csv.load_folder(DATA_DIR)
     rows = frame.to_dict(orient='records') if not frame.empty else []
-    return MpesaAnalyzer(db=LocalFileDB(rows, state_dir=STATE_DIR)), report
+    db = LocalFileDB(rows, state_dir=STATE_DIR)
+    db._df.attrs['failed_attempts'] = report.failed
+    return MpesaAnalyzer(db=db), report
 
 
 def get_analyzer() -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
@@ -395,6 +397,35 @@ def page_dashboard(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
     with tabs[8]:
         st.caption("Categories that tend to be paid on the same days (correlation).")
         show_plot(pc.correlation(frame), "Need 3+ categories and 14+ days of data.", 'v_corr')
+
+    _statement_section(analyzer)
+
+
+def _statement_section(analyzer: MpesaAnalyzer) -> None:
+    full = analyzer.get_frame()
+    months = statement.months_available(full)
+    if not months:
+        return
+    st.divider()
+    st.subheader("Monthly statement")
+    st.caption("A summary of one month, built on your computer. It is not an official Safaricom statement.")
+    labels = {pd.Timestamp(m).strftime('%B %Y'): m for m in months}
+    choice = st.selectbox("Month", list(labels), key="statement_month")
+    month = labels[choice]
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.download_button("Download PDF", statement.build_pdf(full, month), file_name=f"mpesa-statement-{pd.Timestamp(month):%Y-%m}.pdf",
+                           mime="application/pdf", width='stretch')
+    with c2:
+        st.download_button("Download CSV", statement.build_csv(full, month), file_name=f"mpesa-transactions-{pd.Timestamp(month):%Y-%m}.csv",
+                           mime="text/csv", width='stretch')
+    with c3:
+        if statement.excel_available():
+            st.download_button("Download Excel", statement.build_excel(full, month),
+                               file_name=f"mpesa-statement-{pd.Timestamp(month):%Y-%m}.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
+        else:
+            st.caption("Install openpyxl to get Excel files.")
 
 
 def page_insights(analyzer: MpesaAnalyzer) -> None:
@@ -802,6 +833,7 @@ def page_fees(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
     st.title("Fees: free vs charged")
     st.caption("Every M-Pesa message states its transaction cost. Here is where your money went in charges.")
     frame = analyzer.get_frame(days)
+    analyzer_full = analyzer.get_frame()
     spend = frame[frame['is_spend']] if not frame.empty else frame
     if spend.empty:
         st.info("No spending in this period.")
@@ -870,7 +902,24 @@ def page_fees(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
             ("Estimated cost", fmt_money(fz['total_cost'])),
             ("Estimated still owed", fmt_money(fz['outstanding'])),
         ])
-        st.markdown(fuliza_tools.describe(frame, period_label(days)).split('\n\n', 1)[-1])
+        borrowed = frame[frame['type'] == 'fuliza']
+        if not borrowed.empty:
+            by_month = borrowed.assign(month=borrowed['timestamp'].dt.strftime('%Y-%m')).groupby('month').agg(
+                Borrowed=('amount', 'sum'), Fees=('transaction_cost', 'sum')).reset_index()
+            fig = px.bar(by_month, x='month', y=['Borrowed', 'Fees'], barmode='group',
+                         labels={'month': 'Month', 'value': 'KES', 'variable': ''},
+                         color_discrete_map={'Borrowed': '#e0a526', 'Fees': '#d9534f'})
+            show_plot(fig, "No Fuliza borrowing in this period.", key="fees_fuliza")
+        st.markdown(fuliza_tools.describe(frame, period_label(days), full=analyzer_full).split('\n\n', 1)[-1])
+    sv = savings_tools.summarize(frame)
+    if sv['deposits'] or sv['withdrawals']:
+        st.subheader("M-Shwari savings")
+        st.caption("Moves into and out of M-Shwari are kept out of your spending and income.")
+        metric_cards([
+            ("Moved in", fmt_money(sv['moved_in'])),
+            ("Taken out", fmt_money(sv['moved_out'])),
+            ("Net saved", fmt_money(sv['net_saved'])),
+        ])
     refunds = fuliza_tools.refunds_summary(frame)
     if refunds['count']:
         st.subheader("Reversals credited back")
@@ -892,6 +941,12 @@ def page_categories(analyzer: MpesaAnalyzer) -> None:
         .agg(recipient=('recipient', lambda c: c.mode().iloc[0]), payments=('amount', 'size'), total=('amount', 'sum'))
         .reset_index().sort_values('total', ascending=False)
     )
+    loose_spend = spend[spend['merchant_category'].isin(['merchants', 'personal', 'other'])]
+    if not loose_spend.empty:
+        top5 = loose_spend.groupby('recipient_key')['amount'].sum().sort_values(ascending=False).head(5)
+        share = float(top5.sum() / loose_spend['amount'].sum() * 100)
+        st.info(f"Quick win: the 5 biggest unsorted recipients make up {share:.0f}% of your unsorted spending "
+                f"(KES {float(top5.sum()):,.0f}). Fix those first.")
     only_loose = st.toggle("Only show Merchants, Personal and Other", value=True)
     if only_loose:
         summary = summary[summary['merchant_category'].isin(['merchants', 'personal', 'other'])]

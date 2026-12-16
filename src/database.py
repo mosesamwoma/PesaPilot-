@@ -20,7 +20,7 @@ from dotenv import load_dotenv
 
 from src.category_rules import RuleStore, apply_rules
 from src.constants import ALL_TYPES, INCOME_TYPES, SPENDING_TYPES
-from src.frames import build_frame, recipient_key
+from src.frames import build_frame, newest_balance, recipient_key
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
 from src.timeutil import NAIROBI, now_nairobi, since_nairobi, today_nairobi
@@ -1159,7 +1159,8 @@ Columns:
   - occurred_at (timestamptz) - transaction timestamp (compare in Kenyan time via AT TIME ZONE 'Africa/Nairobi')
   - type (text) - 'credit' (money in), 'payment', 'withdrawal', 'airtime', 'transfer', 'debit' (money out),
     'refund' (a reversed payment credited back), 'fuliza' (Fuliza overdraft drawn; amount = borrowed, fee = interest/access fee),
-    'fuliza_repay' (money used to clear Fuliza)
+    'fuliza_repay' (money used to clear Fuliza), 'savings_out' / 'savings_in' (moves to and from M-Shwari),
+    'balance' (a balance enquiry snapshot: ignore these rows unless asked about balances)
   - amount (numeric) - transaction amount in KES
   - balance (numeric) - M-Pesa balance after the transaction (nullable)
   - fee (numeric) - M-Pesa transaction fee in KES
@@ -1169,7 +1170,7 @@ Columns:
   - fee = 0 means the transaction was free
 
 Spending means type IN ('debit', 'payment', 'withdrawal', 'transfer', 'airtime'). Income means type = 'credit'.
-Refunds, Fuliza borrowing and Fuliza repayments are neither spending nor income. Compare occurred_at in local time:
+Refunds, Fuliza borrowing and repayments, M-Shwari transfers and balance checks are neither spending nor income. Compare occurred_at in local time:
 (occurred_at AT TIME ZONE 'Africa/Nairobi') vs (NOW() AT TIME ZONE 'Africa/Nairobi').
 
 Table: budgets (row-level security scoped to the current user)
@@ -1865,10 +1866,8 @@ class LocalFileDB:
         return self._filtered(days=days).head(limit).copy()
 
     def _latest_balance(self) -> float:
-        if self._df.empty:
-            return 0.0
-        known = self._df.dropna(subset=['balance'])
-        return float(known.iloc[-1]['balance']) if not known.empty else 0.0
+        newest = newest_balance(self._df)
+        return newest[1] if newest else 0.0
 
     def get_today_summary(self) -> Dict:
         start = pd.Timestamp(today_nairobi())

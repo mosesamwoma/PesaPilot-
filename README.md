@@ -8,7 +8,7 @@ It is free, open source and self-hosted. Your messages stay on your phone, your 
 
 ## Two ways to use it
 
-**On your computer, no server and no account.** The [PesaSync Android app APK](https://github.com/mosesamwoma/PesaPilot-/releases/download/pesasync-v1.3.1/PesaSync.apk) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
+**On your computer, no server and no account.** The PesaSync Android app (download the APK from the [Releases](https://github.com/mosesamwoma/PesaPilot-/releases) page) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
 
 **On WhatsApp, on a server you own.** PesaSync can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
 
@@ -23,7 +23,8 @@ Both use the same parser and the same question engine.
 - "Congratulations!" receipts and multi-part messages.
 - **Fuliza.** Overdraft top-ups and repayments are tracked, kept out of your spending and income, and their fees count as a cost. See how often you used it, what it cost and a rough estimate of what you still owe.
 - **Reversals.** A reversed payment that comes back to you is a refund, not income, so your totals stay honest.
-- Savings moves such as M-Shwari transfers are counted as money moving, not spending.
+- **M-Shwari.** Transfers to and from M-Shwari are recorded as savings moves. They are kept out of spending and income, and you can ask how much you saved.
+- **Balance checks.** Balance enquiry messages keep your latest balance accurate between payments.
 
 **Every shilling of cost, free or charged**
 - Total fees, free vs charged transactions, month by month.
@@ -44,6 +45,8 @@ Both use the same parser and the same question engine.
 - Forecasts with Prophet plus a statistical model, with an honest confidence label when history is short.
 - Budgets and alerts per category, anomaly detection, recurring payment detection and cash runway.
 - Describe a chart in words in Chart Studio and download it as PNG.
+- **Monthly statement** for any month as PDF, Excel or CSV, built on your computer.
+- **Quick wins for categories:** ask `what should I categorize` and PesaPilot lists the unsorted recipients that matter most.
 
 **Built to be safe with money data**
 - Row-level security in PostgreSQL, encrypted identities, PIN protection with lockouts, a read-only SQL sandbox for AI questions, rate limits at every layer. See [Security](#security).
@@ -52,7 +55,7 @@ Both use the same parser and the same question engine.
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and an Android phone with PesaSync. [Download `PesaSync.apk` directly](https://github.com/mosesamwoma/PesaPilot-/releases/download/pesasync-v1.3.1/PesaSync.apk), open it on the phone and allow installing from that source. The app itself is not open source; it is distributed only as a signed APK.
+You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The app itself is not open source; it is distributed only as a signed APK.
 
 1. On the phone, open PesaSync, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
 2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
@@ -75,7 +78,7 @@ Your category fixes and budgets are saved in `data/processed`, so exporting agai
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Totals, trend, categories and top recipients for the period you pick |
+| Dashboard | Totals, trend, categories, top recipients and the monthly statement download |
 | Smart Insights | Health score, recurring payments, cash runway, habits |
 | Fees | Free vs charged, fees by kind and month, Fuliza cost, reversals |
 | Chart Studio | Describe a chart in words and download it |
@@ -127,7 +130,8 @@ flowchart LR
 | `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries (daily at 22:00 Nairobi time) |
 | `set budget food 5000`, `budgets` | Budgets and status |
 | `categorize Adan as food`, `uncategorize Adan`, `category rules` | Fix categories |
-| `did I use Fuliza`, `any reversals` | Fuliza and reversal answers |
+| `did I use Fuliza`, `any reversals`, `how much to M-Shwari` | Fuliza, reversal and savings answers |
+| `what should I categorize` | The unsorted recipients worth fixing first |
 | `anomalies` | Unusual transactions |
 | `dashboard` | Private link to the account page (export or delete your data) |
 | `pin`, `delete`, `help` | Change PIN, erase everything, full list |
@@ -272,7 +276,8 @@ Checked against a real phone export of 3,683 M-Pesa messages:
 | Check | Result |
 | --- | --- |
 | Transactions found | 3,405, including 1 Fuliza top-up, 1 Fuliza repayment and 5 reversals |
-| Messages skipped as not transactions | 278 (balance checks, failed attempts, notices) |
+| Balance checks used to keep the balance current | 75 |
+| Messages skipped as not transactions | 203 (failed attempts, notices, offers) |
 | Same transactions in overlapping exports | counted once |
 | Phone-to-server path on PostgreSQL 16 | identical rows, amounts and fees as the local parse; re-sending changes nothing |
 | Schema upgrade | applies on a fresh and an existing database, and can be re-run |
