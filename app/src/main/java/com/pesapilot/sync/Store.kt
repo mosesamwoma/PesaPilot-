@@ -90,6 +90,12 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
         }
     }
 
+    // Messages the server once called unreadable are skipped for good. When the server learns a new message
+    // format they would never be sent again, so after an update they are queued once more.
+    fun requeueSkipped() {
+        writableDatabase.execSQL("UPDATE msgs SET state = 0, attempts = 0 WHERE state = 2")
+    }
+
     fun counts(): Counts {
         var pending = 0
         var sent = 0

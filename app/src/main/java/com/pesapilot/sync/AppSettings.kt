@@ -40,6 +40,13 @@ class AppSettings(context: Context) {
             .commit()
     }
 
+    // Bumped whenever the server learns to read more kinds of messages.
+    var requeueVersion: Int
+        get() = prefs.getInt("requeue_version", 0)
+        set(value) {
+            prefs.edit().putInt("requeue_version", value).commit()
+        }
+
     var exportTreeUri: String?
         get() = prefs.getString("export_tree", null)
         set(value) {
