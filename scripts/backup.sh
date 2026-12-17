@@ -19,6 +19,8 @@ DB_PORT="${PP_DB_PORT:-$(env_value PP_DB_PORT 5432)}"
 DB_USER="${PP_DB_SUPERUSER:-$(env_value PP_DB_SUPERUSER postgres)}"
 DB_HOST="${PP_BACKUP_DB_HOST:-127.0.0.1}"
 DB_PASSWORD="${PP_DB_SUPERUSER_PASSWORD:-$(env_value PP_DB_SUPERUSER_PASSWORD)}"
+DB_SSLMODE="${PP_DB_SSLMODE:-$(env_value PP_DB_SSLMODE require)}"
+DB_SSLROOTCERT="${PP_DB_SSLROOTCERT:-$(env_value PP_DB_SSLROOTCERT)}"
 REMOTE="${PP_BACKUP_REMOTE:-}"
 
 if [ -z "$DB_PASSWORD" ]; then
@@ -32,7 +34,9 @@ STAMP="$(date +%Y-%m-%d-%H%M)"
 TARGET="$BACKUP_DIR/pesapilot-$STAMP.dump"
 PARTIAL="$TARGET.partial"
 
-PGPASSWORD="$DB_PASSWORD" pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -Fc --no-owner "$DB_NAME" > "$PARTIAL"
+PGPASSWORD="$DB_PASSWORD" PGSSLMODE="$DB_SSLMODE" \
+    ${DB_SSLROOTCERT:+PGSSLROOTCERT="$DB_SSLROOTCERT"} \
+    pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -Fc --no-owner "$DB_NAME" > "$PARTIAL"
 pg_restore --list "$PARTIAL" > /dev/null
 mv "$PARTIAL" "$TARGET"
 chmod 600 "$TARGET"

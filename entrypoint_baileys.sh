@@ -57,6 +57,8 @@ conn = psycopg2.connect(
     dbname=os.environ["PP_DB_NAME"],
     user=os.environ["PP_ENTRYPOINT_DB_USER"],
     password=os.environ["PP_ENTRYPOINT_DB_PASSWORD"],
+    sslmode=os.environ.get("PP_DB_SSLMODE", "require").strip().lower(),
+    sslrootcert=os.environ.get("PP_DB_SSLROOTCERT", "").strip() or None,
     connect_timeout=3,
 )
 conn.close()

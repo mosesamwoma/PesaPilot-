@@ -15,7 +15,8 @@ x-server-db: &server-db
   PP_DB_HOST: ${PP_DB_HOST:-host.docker.internal}
   PP_DB_PORT: ${PP_DB_PORT:-5432}
   PP_DB_NAME: ${PP_DB_NAME:-pesapilot-_db}
-  PP_DB_SSLMODE: ${PP_DB_SSLMODE:-disable}
+  PP_DB_SSLMODE: ${PP_DB_SSLMODE:-require}
+  PP_DB_SSLROOTCERT: ${PP_DB_SSLROOTCERT:-}
   PP_CONTEXT_KEY: ${PP_CONTEXT_KEY:?run scripts/gen-secrets.sh}
 
 services:

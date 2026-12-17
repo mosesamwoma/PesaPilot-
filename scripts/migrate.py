@@ -79,6 +79,18 @@ def db_host() -> str:
 def connect() -> Any:
     import psycopg2
 
+    sslmode = env("PP_DB_SSLMODE", env("POSTGRES_SSLMODE", "require")).lower()
+    sslrootcert = env("PP_DB_SSLROOTCERT", env("PGSSLROOTCERT", ""))
+    valid_ssl_modes = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+    if sslmode not in valid_ssl_modes:
+        raise RuntimeError("Invalid PP_DB_SSLMODE")
+    if sslmode in {"verify-ca", "verify-full"} and not sslrootcert:
+        raise RuntimeError(f"{sslmode} requires PP_DB_SSLROOTCERT or PGSSLROOTCERT")
+
+    ssl_kwargs = {"sslmode": sslmode}
+    if sslrootcert:
+        ssl_kwargs["sslrootcert"] = sslrootcert
+
     conn = psycopg2.connect(
         connect_timeout=10,
         host=db_host(),
@@ -86,6 +98,7 @@ def connect() -> Any:
         dbname=db_name(),
         user=env("PP_DB_SUPERUSER", "postgres"),
         password=env("PP_DB_SUPERUSER_PASSWORD", env("POSTGRES_PASSWORD", "")),
+        **ssl_kwargs,
     )
     conn.autocommit = False
     return conn

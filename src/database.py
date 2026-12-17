@@ -221,7 +221,21 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
 
     port = (os.getenv('PP_DB_PORT') or os.getenv('POSTGRES_PORT') or '5432').strip()
     dbname = (os.getenv('PP_DB_NAME') or os.getenv('POSTGRES_DB') or 'pesapilot-_db').strip()
-    sslmode = (os.getenv('PP_DB_SSLMODE') or os.getenv('POSTGRES_SSLMODE') or '').strip()
+    sslmode = (
+        os.getenv('PP_DB_SSLMODE')
+        or os.getenv('POSTGRES_SSLMODE')
+        or ('require' if _running_in_docker() else '')
+    ).strip().lower()
+    sslrootcert = (os.getenv('PP_DB_SSLROOTCERT') or os.getenv('PGSSLROOTCERT') or '').strip()
+    valid_ssl_modes = {'disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'}
+    if sslmode and sslmode not in valid_ssl_modes:
+        raise ValueError(
+            "Invalid PP_DB_SSLMODE. Use disable, allow, prefer, require, verify-ca or verify-full."
+        )
+    if sslmode in {'verify-ca', 'verify-full'} and not sslrootcert:
+        raise ValueError(
+            f"{sslmode} requires PP_DB_SSLROOTCERT or PGSSLROOTCERT."
+        )
 
     role_override = (os.getenv('PP_DB_ROLE') or '').strip()
     worker_pw = _valid_secret('PP_WORKER_DB_PASSWORD')
@@ -268,6 +282,8 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
     }
     if sslmode:
         kwargs['sslmode'] = sslmode
+    if sslrootcert:
+        kwargs['sslrootcert'] = sslrootcert
     return kwargs
 
 

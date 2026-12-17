@@ -235,6 +235,7 @@ Everything lives in `.env` (see `.env.example`).
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `PP_DB_HOST`, `PP_DB_PORT`, `PP_DB_NAME` | `127.0.0.1`, `5432`, `pesapilot-_db` | Quote the name in `psql`. Compose points at `host.docker.internal`. |
+| `PP_DB_SSLMODE`, `PP_DB_SSLROOTCERT` | `require`, empty | Encrypt PostgreSQL connections. Use `verify-ca` or `verify-full` with a CA certificate. |
 | `PP_API_DB_PASSWORD`, `PP_WORKER_DB_PASSWORD` | generated | At least 20 characters, different. |
 | `PP_CONTEXT_KEY`, `PP_ENCRYPTION_KEY`, `PP_HMAC_KEY` | generated | 32 random bytes each, all different. Never rotate casually. |
 | `PP_INTERNAL_TOKEN` | generated | At least 32 characters. |
