@@ -146,7 +146,7 @@ def get_analyzer() -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
 def explain_no_data(report: phone_csv.LoadReport) -> None:
     st.title("PesaPilot")
     st.info(
-        "No M-Pesa data yet. On your phone open the PesaSync app and tap **Export M-Pesa CSV**, then copy the file "
+        "No M-Pesa data yet. On your phone open the PesaPilot- app and tap **Export M-Pesa CSV**, then copy the file "
         f"into `{DATA_DIR}` on this computer and press **Refresh data** in the sidebar."
     )
     for problem in report.problems:
@@ -433,7 +433,7 @@ def page_insights(analyzer: MpesaAnalyzer) -> None:
     st.caption("Computed from your whole M-Pesa history: no guesses, every number is traceable to your transactions.")
     frame = analyzer.get_frame()
     if frame.empty:
-        st.info("No transactions yet. Export a CSV from the PesaSync app and copy it into data/raw.")
+        st.info("No transactions yet. Export a CSV from the PesaPilot- app and copy it into data/raw.")
         return
 
     health = analyzer.get_health()
