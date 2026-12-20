@@ -55,7 +55,7 @@ Both use the same parser and the same question engine.
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source and build instructions are included in [android/PesaSync](./android/PesaSync/README.md).
+You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source is in [kotlin_app](./kotlin_app/), with build instructions below.
 
 1. On the phone, open PesaSync, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
 2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
@@ -97,7 +97,7 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 ## The WhatsApp assistant
 
-> The released PesaSync APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build PesaSync from this repository with your server URL configured; see [the build instructions](./android/PesaSync/README.md#build).
+> The released PesaSync APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build PesaSync from this repository with your server URL configured; see [the build instructions](#build).
 
 A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaSync, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
@@ -418,7 +418,14 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 
 ## Release signing
 
-Copy `keystore.properties.example` to `keystore.properties`, fill in your keystore path, passwords and alias, and run `./gradlew :app:assembleRelease`. The signed APK appears in `app/build/outputs/apk/release/`. Without that file the release build is left unsigned. Never commit the keystore or `keystore.properties`.
+Copy `keystore.properties.example` to `kotlin_app/keystore.properties`, fill in your keystore path, passwords and alias, then build from the Android project directory:
+
+```sh
+cd kotlin_app
+./gradlew :app:assembleRelease
+```
+
+The signed APK appears in `kotlin_app/app/build/outputs/apk/release/`. Without that file the release build is left unsigned. Never commit the keystore or `kotlin_app/keystore.properties`.
 
 ## Testing
 
