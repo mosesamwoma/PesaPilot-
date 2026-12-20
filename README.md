@@ -1,16 +1,16 @@
-# PesaPilot
+# PesaPilot-
 
-**Your M-Pesa, understood.** PesaPilot turns the M-Pesa messages on your phone into plain-English answers, charts, budgets, forecasts and alerts. Ask "how much did I spend on food last month?", "which payments were free?" or "did I use Fuliza?" and get a straight answer from your own numbers.
+**Your M-Pesa, understood.** PesaPilot- turns the M-Pesa messages on your phone into plain-English answers, charts, budgets, forecasts and alerts. Ask "how much did I spend on food last month?", "which payments were free?" or "did I use Fuliza?" and get a straight answer from your own numbers.
 
 It is free, open source and self-hosted. Your messages stay on your phone, your computer or a server you control.
 
-> PesaPilot is an independent project. It is not made by, endorsed by or affiliated with Safaricom. M-PESA is a trademark of Safaricom PLC.
+> PesaPilot- is an independent project. It is not made by, endorsed by or affiliated with Safaricom. M-PESA is a trademark of Safaricom PLC.
 
 ## Two ways to use it
 
 **On your computer, no server and no account.** The PesaPilot- Android app (download the latest APK from the [Releases](https://github.com/mosesamwoma/PesaPilot-/releases) page) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
 
-**On WhatsApp, on a server you own.** The PesaPilot- app can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
+**On WhatsApp, on a server you own.** The PesaPilot- app can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot- on WhatsApp. Summaries, budget alerts and charts come to you.
 
 Both use the same parser and the same question engine.
 
@@ -46,7 +46,7 @@ Both use the same parser and the same question engine.
 - Budgets and alerts per category, anomaly detection, recurring payment detection and cash runway.
 - Describe a chart in words in Chart Studio and download it as PNG.
 - **Monthly statement** for any month as PDF, Excel or CSV, built on your computer.
-- **Quick wins for categories:** ask `what should I categorize` and PesaPilot lists the unsorted recipients that matter most.
+- **Quick wins for categories:** ask `what should I categorize` and PesaPilot- lists the unsorted recipients that matter most.
 
 **Built to be safe with money data**
 - Row-level security in PostgreSQL, encrypted identities, PIN protection with lockouts, a read-only SQL sandbox for AI questions, rate limits at every layer. See [Security](#security).
@@ -97,7 +97,7 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 ## The WhatsApp assistant
 
-> The currently released APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build the PesaPilot- Android app from this repository with your server URL configured; see [the build instructions](#build).
+> The currently released APK sends to the maintainer's PesaPilot- server. CSV export works without a server. To use your own server, build the PesaPilot- Android app from this repository with your server URL configured; see [the build instructions](#build).
 
 A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaPilot-, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
@@ -304,8 +304,8 @@ Checked against a real phone export of 3,683 M-Pesa messages:
 
 The PesaPilot- Android app does two jobs, and the first needs no server at all:
 
-1. **Export your M-Pesa messages to a CSV file** for the PesaPilot dashboard on your computer. This replaces SMS Backup & Restore.
-2. **Optionally send every new M-Pesa transaction to your PesaPilot server** so you can chat about your money on WhatsApp.
+1. **Export your M-Pesa messages to a CSV file** for the PesaPilot- dashboard on your computer. This replaces SMS Backup & Restore.
+2. **Optionally send every new M-Pesa transaction to your PesaPilot- server** so you can chat about your money on WhatsApp.
 
 Only messages from `MPESA` are ever read. Every other message stays untouched.
 
@@ -313,7 +313,7 @@ Only messages from `MPESA` are ever read. Every other message stays untouched.
 
 1. Open PesaPilot- and tap **Allow SMS access**.
 2. Tap **Export all M-Pesa messages (CSV)**, pick a place such as Downloads, and save.
-3. Copy the file into the `data/raw` folder of PesaPilot on your computer.
+3. Copy the file into the `data/raw` folder of PesaPilot- on your computer.
 4. Later, tap **Export only new messages since last export** and copy that file too. Overlap between files is harmless because the dashboard counts each transaction once.
 
 The file has one row per message: `code, received_at_ms, received_at, sender, body`, oldest first, UTF-8. Exporting never touches the network. The app does not need to be linked to do this.
@@ -326,7 +326,7 @@ If Android takes back access to the folder, the app says so on screen; choose th
 
 ### Automatic sync to WhatsApp (optional)
 
-A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN). Then:
+A new user first registers with PesaPilot- on WhatsApp (invite code, consent, PIN). Then:
 
 1. Send `link` on WhatsApp and enter your PIN. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
 2. Type it into PesaPilot- and tap **Link this phone**.
@@ -429,7 +429,7 @@ The signed APK appears in `kotlin_app/app/build/outputs/apk/release/`. Without t
 
 ### Testing
 
-The pure logic (sender filter, code extraction including `Congratulations!`, CSV writing, link codes, JSON, multi-part merging) was compiled with Kotlin 2.0.21 and checked, and a CSV written by the app's own writer loaded in PesaPilot with identical transactions, amounts and fees. The rest of the sources were compiled against the Android API.
+The pure logic (sender filter, code extraction including `Congratulations!`, CSV writing, link codes, JSON, multi-part merging) was compiled with Kotlin 2.0.21 and checked, and a CSV written by the app's own writer loaded in PesaPilot- with identical transactions, amounts and fees. The rest of the sources were compiled against the Android API.
 
 Not covered: running on a physical phone. Check on your own handset that a test payment arrives in the dashboard export and, if linked, on WhatsApp within seconds, and that it still does after the phone has been idle overnight.
 
@@ -449,11 +449,3 @@ Not covered: running on a physical phone. Check on your own handset that a test 
 
 - iPhone: iOS gives apps no access to SMS.
 - Google Play: Google restricts SMS permissions and a read-only tracker is commonly refused. Distribute the signed APK directly.
-
-## Contributing
-
-Issues and pull requests are welcome. The most valuable contribution is a message format the parser does not understand. When you open an issue, **remove your name, phone numbers, account numbers and balances from the message first**, and never include a PIN. Keep changes focused and describe how you checked them.
-
-## License
-
-[MIT](LICENSE). Use it, change it, ship it. There is no warranty, and you are responsible for the money data you handle and for complying with the privacy laws that apply to your users, including the Kenya Data Protection Act.
