@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         lastSignature = signature()
         root.removeAllViews()
-        root.addView(label("PesaSync", 28f, null, true))
+        root.addView(label("PesaPilot", 28f, null, true))
         val note = message
         if (note != null) root.addView(label(note, 15f, color(R.color.good)))
         if (!hasSmsPermission()) {
@@ -320,7 +320,7 @@ class MainActivity : AppCompatActivity() {
     private fun showPermission() {
         root.addView(
             label(
-                "PesaSync needs permission to read your M-Pesa messages. Only messages from MPESA are used. " +
+                "PesaPilot needs permission to read your M-Pesa messages. Only messages from MPESA are used. " +
                     "Every other message stays untouched and is never stored or sent.",
                 16f,
                 null
@@ -347,7 +347,7 @@ class MainActivity : AppCompatActivity() {
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                 )
             } catch (e: ActivityNotFoundException) {
-                message = "Open the phone settings and find PesaSync under Apps."
+                message = "Open the phone settings and find PesaPilot under Apps."
                 render()
             }
         })
@@ -382,7 +382,7 @@ class MainActivity : AppCompatActivity() {
         if (folder == null) {
             root.addView(
                 label(
-                    "Pick a folder once and PesaSync keeps ${AutoExport.FILE_NAME} up to date inside it after every " +
+                    "Pick a folder once and PesaPilot keeps ${AutoExport.FILE_NAME} up to date inside it after every " +
                         "new M-Pesa message. Point Syncthing, Google Drive or OneDrive at that folder and it lands in " +
                         "data/raw on your computer by itself.",
                     14f,
@@ -407,7 +407,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(
             label(
                 if (allowed) "Background running is allowed."
-                else "Your phone may pause PesaSync in the background, which delays new messages.",
+                else "Your phone may pause PesaPilot in the background, which delays new messages.",
                 16f,
                 if (allowed) color(R.color.good) else color(R.color.bad)
             )
@@ -417,8 +417,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(
             label(
                 "Tecno, Infinix, itel, Xiaomi, Oppo, Vivo and Huawei phones also have an Auto-start or " +
-                    "Protected apps list: switch PesaSync on there. Do not use Force stop, because Android then ignores " +
-                    "PesaSync until you open it again.",
+                    "Protected apps list: switch PesaPilot on there. Do not use Force stop, because Android then ignores " +
+                    "PesaPilot until you open it again.",
                 14f,
                 color(R.color.muted)
             )
@@ -434,7 +434,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         } catch (e: Exception) {
-            message = "Open the phone settings, find Battery, and allow PesaSync to run in the background."
+            message = "Open the phone settings, find Battery, and allow PesaPilot to run in the background."
             render()
         }
     }
@@ -458,7 +458,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         } catch (e: Exception) {
-            message = "Open the phone settings and find PesaSync under Apps."
+            message = "Open the phone settings and find PesaPilot under Apps."
             render()
         }
     }
@@ -587,7 +587,7 @@ class MainActivity : AppCompatActivity() {
                     SyncOutcome.OK -> "Everything is sent."
                     SyncOutcome.RETRY -> {
                         Scheduler.syncSoon(appContext)
-                        "Could not finish now. PesaSync will keep trying by itself."
+                        "Could not finish now. PesaPilot will keep trying by itself."
                     }
                     SyncOutcome.FULL -> "Your account has reached its transaction limit."
                     SyncOutcome.UNLINKED -> "This phone was unlinked."
@@ -607,7 +607,7 @@ class MainActivity : AppCompatActivity() {
     private fun unlinkButton(): Button = action("Unlink this phone") {
         AlertDialog.Builder(this)
             .setTitle("Unlink this phone?")
-            .setMessage("PesaSync will stop sending new M-Pesa messages to WhatsApp and clear its local copy. Your data in PesaPilot stays. CSV export keeps working.")
+            .setMessage("PesaPilot will stop sending new M-Pesa messages to WhatsApp and clear its local copy. Your data in your PesaPilot account stays. CSV export keeps working.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Unlink") { _, _ -> unlink() }
             .show()

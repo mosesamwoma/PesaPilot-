@@ -34,7 +34,7 @@ class ApiClient(
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("User-Agent", "PesaSync/" + BuildConfig.VERSION_NAME)
+            connection.setRequestProperty("User-Agent", "PesaPilot/" + BuildConfig.VERSION_NAME)
             if (deviceKey != null) {
                 connection.setRequestProperty("Authorization", "Bearer $deviceKey")
             }

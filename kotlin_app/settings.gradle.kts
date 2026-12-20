@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PesaSync"
+rootProject.name = "PesaPilot"
 include(":app")
