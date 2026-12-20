@@ -55,7 +55,7 @@ Both use the same parser and the same question engine.
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The app itself is not open source; it is distributed only as a signed APK.
+You need Python 3.11 or newer and an Android phone with PesaSync. Download the latest `PesaSync.apk` from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source and build instructions are included in [android/PesaSync](./android/PesaSync/README.md).
 
 1. On the phone, open PesaSync, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
 2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
@@ -97,7 +97,7 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 ## The WhatsApp assistant
 
-> The released PesaSync APK sends to the maintainer's PesaPilot server only. CSV export works for everyone and needs no server. If you run your own server, the released app cannot be pointed at it.
+> The released PesaSync APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build PesaSync from this repository with your server URL configured; see [the build instructions](./android/PesaSync/README.md#build).
 
 A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaSync, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 

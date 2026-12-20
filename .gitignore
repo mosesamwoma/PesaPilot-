@@ -3,6 +3,7 @@
 !.env.example
 .streamlit/secrets.toml
 *.xml
+!android/PesaSync/**/*.xml
 *.csv
 *.db
 *.sqlite
