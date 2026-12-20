@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "PesaPilot account page: sign in from WhatsApp, export or delete your data",
+  "description": "PesaPilot- account page: sign in from WhatsApp, export or delete your data",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit"
