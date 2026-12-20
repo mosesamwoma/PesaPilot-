@@ -115,7 +115,7 @@ def build_pdf(frame: pd.DataFrame, month: pd.Timestamp) -> bytes:
     label = pd.Timestamp(month).strftime('%B %Y')
     buffer = io.BytesIO()
     with PdfPages(buffer) as pdf:
-        _table_page(pdf, f'M-Pesa statement, {label}', 'Prepared on your own computer by PesaPilot. Not an official Safaricom statement.',
+        _table_page(pdf, f'M-Pesa statement, {label}', 'Prepared on your own computer by PesaPilot-. Not an official Safaricom statement.',
                     [('Summary', summary), ('Spending by category', data['By category'].head(10)),
                      ('Top recipients', data['Top recipients'].head(10))], chart)
     return buffer.getvalue()

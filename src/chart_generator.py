@@ -464,7 +464,7 @@ def _finish(fig, theme: dict, multi_fig: bool) -> None:
             fig.tight_layout()
         except Exception:
             pass
-    fig.text(0.995, 0.005, 'PesaPilot', ha='right', va='bottom', fontsize=8, color=theme['muted'], alpha=0.6)
+    fig.text(0.995, 0.005, 'PesaPilot-', ha='right', va='bottom', fontsize=8, color=theme['muted'], alpha=0.6)
 
 
 def render(df: pd.DataFrame, spec: Dict[str, Any], dark: bool = True, extra: Optional[dict] = None):

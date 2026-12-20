@@ -32,7 +32,7 @@ install_log_redaction()
 logger = logging.getLogger(__name__)
 
 st.set_page_config(
-    page_title="PesaPilot",
+    page_title="PesaPilot-",
     page_icon="💸",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -116,7 +116,7 @@ def refuse_to_run_on_a_server() -> None:
     over_ssh = bool(os.getenv('SSH_CONNECTION')) and os.getenv('PESAPILOT_ALLOW_DASHBOARD_OVER_SSH') != '1'
     if not (in_container or over_ssh):
         return
-    st.title("PesaPilot")
+    st.title("PesaPilot-")
     st.error(
         "The dashboard is for your own computer only. It must never run on a server or inside Docker, "
         "because it reads your private M-Pesa export. Run it on your laptop."
@@ -144,7 +144,7 @@ def get_analyzer() -> tuple[MpesaAnalyzer, phone_csv.LoadReport]:
 
 
 def explain_no_data(report: phone_csv.LoadReport) -> None:
-    st.title("PesaPilot")
+    st.title("PesaPilot-")
     st.info(
         "No M-Pesa data yet. On your phone open the PesaPilot- app and tap **Export M-Pesa CSV**, then copy the file "
         f"into `{DATA_DIR}` on this computer and press **Refresh data** in the sidebar."
@@ -213,7 +213,7 @@ def _guard_unprotected_access() -> None:
     host = _request_host()
     if host in _LOOPBACK_HOSTS or os.getenv('DASHBOARD_ALLOW_REMOTE_NO_PASSWORD', '').lower() == 'true':
         return
-    st.title("PesaPilot")
+    st.title("PesaPilot-")
     st.error(
         "This dashboard has no DASHBOARD_PASSWORD, so it only answers on localhost. "
         "Set DASHBOARD_PASSWORD in .env."
@@ -248,7 +248,7 @@ def require_dashboard_password() -> None:
     st.session_state.pop('_dashboard_authed', None)
 
     guard = _login_guard()
-    st.title("PesaPilot")
+    st.title("PesaPilot-")
     remaining = guard['locked_until'] - time.time()
     if remaining > 0:
         st.error(f"Too many wrong attempts. Try again in {int(remaining) + 1} seconds.")
@@ -545,7 +545,7 @@ def page_chart_studio(analyzer: MpesaAnalyzer) -> None:
         c1, c2, c3 = st.columns(3)
         labels = {k: v.label for k, v in RENDERERS.items()}
         with c1:
-            chart_type = st.selectbox("Chart type", ["auto"] + list(RENDERERS), format_func=lambda k: "Let PesaPilot choose" if k == 'auto' else labels[k], key="b_type")
+            chart_type = st.selectbox("Chart type", ["auto"] + list(RENDERERS), format_func=lambda k: "Let PesaPilot- choose" if k == 'auto' else labels[k], key="b_type")
             metric = st.selectbox("Measure", ["amount", "count", "transaction_cost", "average"],
                                   format_func={'amount': 'Amount (KES)', 'count': 'Number of transactions',
                                                'transaction_cost': 'M-Pesa fees', 'average': 'Average amount'}.get, key="b_metric")
@@ -702,7 +702,7 @@ def page_budgets(analyzer: MpesaAnalyzer) -> None:
 
 
 def page_ask_ai(analyzer: MpesaAnalyzer) -> None:
-    st.title("Ask PesaPilot")
+    st.title("Ask PesaPilot-")
     st.caption("Ask anything about your M-Pesa transactions: same commands as the WhatsApp bot")
 
     if 'chat_history' not in st.session_state:
@@ -928,7 +928,7 @@ def page_fees(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
 
 def page_categories(analyzer: MpesaAnalyzer) -> None:
     st.title("Fix categories")
-    st.caption("Till payments often land in one big Merchants group. Tell PesaPilot what they really are and every chart, "
+    st.caption("Till payments often land in one big Merchants group. Tell PesaPilot- what they really are and every chart, "
                "budget and answer updates. You can also type it in Ask AI: *categorize Adan as food*.")
     frame = analyzer.get_frame()
     spend = frame[frame['is_spend']] if not frame.empty else frame
@@ -990,7 +990,7 @@ def main() -> None:
         explain_no_data(report)
 
     with st.sidebar:
-        st.markdown("## 💸 PesaPilot")
+        st.markdown("## 💸 PesaPilot-")
         st.markdown("*Your M-Pesa Financial Advisor*")
         st.divider()
 

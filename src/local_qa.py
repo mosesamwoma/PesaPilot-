@@ -77,7 +77,7 @@ _INCOME_WORDS = {
 
 _GREETING_RE = re.compile(
     r"^(?:hey+|hi+|hello+|hallo|howdy|yo|sup|wass?up|whatsup|jambo|hujambo|habari|mambo|niaje|vipi|sasa|good\s*(?:morning|afternoon|evening|night|day)|"
-    r"morning|afternoon|evening|greetings)(?:\s+(?:there|pesapilot|bot|boss|friend))?[\s!.,?]*$"
+    r"morning|afternoon|evening|greetings)(?:\s+(?:there|pesapilot-?|bot|boss|friend))?[\s!.,?]*$"
 )
 _IDENTITY_RE = re.compile(
     r"^(?:who|what)\s*(?:are|r)\s*(?:you|u)\b|^who\s+is\s+this|^introduce\s+yourself|^tell\s+me\s+about\s+yourself|"
@@ -188,7 +188,7 @@ def smalltalk_reply(text: str, name_hint: Optional[str] = None) -> Optional[str]
         return None
     if _IDENTITY_RE.search(q):
         return (
-            'I am PesaPilot, your private M-Pesa money assistant. I read your own transaction history to show where '
+            'I am PesaPilot-, your private M-Pesa money assistant. I read your own transaction history to show where '
             'your money goes, answer questions like "my last 5 payments" or "how much did I spend on food", draw '
             'charts, forecast spending and watch your budgets. Send "help" for the full list.'
         )
@@ -665,7 +665,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         failed = getattr(frame, 'attrs', {}).get('failed_attempts')
         if failed is None:
             return QAResult('Failed and cancelled attempts are not saved on the server, so I cannot count them here. '
-                            'The PesaPilot dashboard on your computer counts them from your CSV export.', 'failed')
+                            'The PesaPilot- dashboard on your computer counts them from your CSV export.', 'failed')
         return QAResult(f'I found {int(failed):,} failed or cancelled attempts in your messages (wrong PIN, not enough '
                         'money, cancelled prompts and similar). They never moved any money.', 'failed')
 

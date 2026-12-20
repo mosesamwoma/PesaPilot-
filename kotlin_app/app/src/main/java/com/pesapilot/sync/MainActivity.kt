@@ -124,7 +124,7 @@ class MainActivity : AppCompatActivity() {
                 if (result.newestMs > appSettings.lastExportMs) appSettings.lastExportMs = result.newestMs
                 appSettings.lastExportCount = result.rows
                 if (result.rows == 0) "Saved. There were no new M-Pesa messages to add."
-                else "Saved ${result.rows} M-Pesa messages. Copy the file into the data/raw folder of PesaPilot on your computer."
+                else "Saved ${result.rows} M-Pesa messages. Copy the file into the data/raw folder of PesaPilot- on your computer."
             } catch (e: Exception) {
                 "The file could not be saved. Pick another place, such as Downloads, and try again."
             }
@@ -367,7 +367,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(action("Export only new messages since last export", !busy && last > 0L) { startExport(ExportMode.NEW) })
         root.addView(
             label(
-                "The file stays on your phone until you move it. Copy it into the data/raw folder of PesaPilot on " +
+                "The file stays on your phone until you move it. Copy it into the data/raw folder of PesaPilot- on " +
                     "your computer and the dashboard reads it. Exporting never sends anything to a server.",
                 14f,
                 color(R.color.muted)
@@ -464,7 +464,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLink() {
-        root.addView(heading("PesaPilot on WhatsApp (optional)"))
+        root.addView(heading("PesaPilot- on WhatsApp (optional)"))
         val notice = settings.notice
         if (notice != null) root.addView(label(notice, 15f, color(R.color.bad)))
         root.addView(
@@ -477,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(
             label(
-                "1. On WhatsApp, send \"link\" to PesaPilot and enter your PIN.\n" +
+                "1. On WhatsApp, send \"link\" to PesaPilot- and enter your PIN.\n" +
                     "2. Type the code you receive here.",
                 16f,
                 null
@@ -550,7 +550,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLinked() {
-        root.addView(heading("PesaPilot on WhatsApp"))
+        root.addView(heading("PesaPilot- on WhatsApp"))
         val store = Store.get(this)
         val counts = store.counts()
         val last = settings.lastSyncMs
@@ -563,11 +563,11 @@ class MainActivity : AppCompatActivity() {
             )
         )
         root.addView(label("Waiting to send: ${counts.pending}", 16f, null))
-        root.addView(label("Sent to PesaPilot: ${counts.sent}", 16f, null))
+        root.addView(label("Sent to PesaPilot-: ${counts.sent}", 16f, null))
         root.addView(label("Skipped (not transactions): ${counts.unreadable}", 16f, color(R.color.muted)))
         val problem = settings.lastError
         if (settings.storageFull) {
-            root.addView(label("Your PesaPilot account has reached its transaction limit, so syncing is paused.", 15f, color(R.color.bad)))
+            root.addView(label("Your PesaPilot- account has reached its transaction limit, so syncing is paused.", 15f, color(R.color.bad)))
         } else if (problem != null) {
             root.addView(label(problem, 15f, color(R.color.bad)))
         }
@@ -607,7 +607,7 @@ class MainActivity : AppCompatActivity() {
     private fun unlinkButton(): Button = action("Unlink this phone") {
         AlertDialog.Builder(this)
             .setTitle("Unlink this phone?")
-            .setMessage("PesaPilot- will stop sending new M-Pesa messages to WhatsApp and clear its local copy. Your PesaPilot account data stays. CSV export keeps working.")
+            .setMessage("PesaPilot- will stop sending new M-Pesa messages to WhatsApp and clear its local copy. Your PesaPilot- account data stays. CSV export keeps working.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Unlink") { _, _ -> unlink() }
             .show()
