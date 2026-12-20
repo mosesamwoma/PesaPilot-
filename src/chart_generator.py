@@ -609,7 +609,7 @@ def _stale_note(analyzer) -> str:
             return ''
         last = pd.Timestamp(frame['timestamp'].max())
         if (today_nairobi() - last.date()).days >= 3:
-            return f'Your data ends on {last:%d %b}, so the days since then look empty. Open the PesaSync app on your phone so it can catch up.'
+            return f'Your data ends on {last:%d %b}, so the days since then look empty. Open the PesaPilot app on your phone so it can catch up.'
     except Exception as exc:
         logger.debug(f"Stale-data note skipped: {type(exc).__name__}")
     return ''

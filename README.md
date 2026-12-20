@@ -199,7 +199,7 @@ If you already have a certbot-managed site, merge the location rules into it ins
 **5. Invite people**
 
 ```bash
-docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Moses"
+docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Name"
 ```
 
 **6. Update**
@@ -418,7 +418,7 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 
 ### Release signing
 
-Copy `keystore.properties.example` to `kotlin_app/keystore.properties`, fill in your keystore path, passwords and alias, then build from the Android project directory:
+Copy `kotlin_app/keystore.properties.example` to `kotlin_app/keystore.properties`, fill in your keystore path, passwords and alias, then build from the Android project directory:
 
 ```sh
 cd kotlin_app
@@ -442,10 +442,18 @@ Not covered: running on a physical phone. Check on your own handset that a test 
 | Export says the file could not be saved | Choose another place, such as Downloads |
 | "That code is wrong or has expired" | Codes work once for 10 minutes; send `link` for a new one |
 | "Could not reach the server" | Check the internet and that `pesapilotUrl` is the right HTTPS address |
-| Many messages show as skipped | Failed payments and balance checks are not transactions; that is normal |
+| Many messages show as skipped | Failed attempts, offers and notices are not transactions; that is normal |
 | Link refused: maximum phones | An account can have 5 phones; send `unlink` on WhatsApp first |
 
 ### Not covered
 
 - iPhone: iOS gives apps no access to SMS.
 - Google Play: Google restricts SMS permissions and a read-only tracker is commonly refused. Distribute the signed APK directly.
+
+## Contributing
+
+Issues and pull requests are welcome. The most valuable contribution is a message format the parser does not understand. When you open an issue, **remove your name, phone numbers, account numbers and balances from the message first**, and never include a PIN. Keep changes focused and describe how you checked them.
+
+## License
+
+[MIT](LICENSE). Use it, change it, ship it. There is no warranty, and you are responsible for the money data you handle and for complying with the privacy laws that apply to your users, including the Kenya Data Protection Act.

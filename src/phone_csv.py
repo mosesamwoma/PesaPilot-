@@ -97,7 +97,7 @@ def _read_rows(path: Path, report: LoadReport) -> List[Dict[str, str]]:
             reader = csv.DictReader(handle)
             names = [str(n or '').strip().lower() for n in (reader.fieldnames or [])]
             if 'body' not in names:
-                report.problems.append(f'{path.name}: no "body" column, so it is not a PesaSync export')
+                report.problems.append(f'{path.name}: no "body" column, so it is not a PesaPilot export')
                 return []
             reader.fieldnames = names
             for row in reader:
