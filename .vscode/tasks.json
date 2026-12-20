@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "PesaPilot: Build debug APK",
+      "label": "PesaPilot-: Build debug APK",
       "type": "shell",
       "command": "${workspaceFolder}/kotlin_app/gradlew",
       "args": [":app:assembleDebug"],
@@ -16,7 +16,7 @@
       "problemMatcher": []
     },
     {
-      "label": "PesaPilot: Build release APK",
+      "label": "PesaPilot-: Build release APK",
       "type": "shell",
       "command": "${workspaceFolder}/kotlin_app/gradlew",
       "args": [":app:assembleRelease"],
@@ -26,7 +26,7 @@
       "problemMatcher": []
     },
     {
-      "label": "PesaPilot: Install debug APK",
+      "label": "PesaPilot-: Install debug APK",
       "type": "shell",
       "command": "${workspaceFolder}/kotlin_app/gradlew",
       "args": [":app:installDebug"],

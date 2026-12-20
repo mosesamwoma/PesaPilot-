@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PesaPilot"
+rootProject.name = "PesaPilot-"
 include(":app")

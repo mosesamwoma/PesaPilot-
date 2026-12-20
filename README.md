@@ -8,9 +8,9 @@ It is free, open source and self-hosted. Your messages stay on your phone, your 
 
 ## Two ways to use it
 
-**On your computer, no server and no account.** The PesaPilot Android app (download the latest APK from the [Releases](https://github.com/mosesamwoma/PesaPilot-/releases) page) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
+**On your computer, no server and no account.** The PesaPilot- Android app (download the latest APK from the [Releases](https://github.com/mosesamwoma/PesaPilot-/releases) page) exports your M-Pesa messages to a CSV file. Drop the file in `data/raw` and the Streamlit dashboard reads it. Nothing is uploaded anywhere.
 
-**On WhatsApp, on a server you own.** PesaPilot can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
+**On WhatsApp, on a server you own.** The PesaPilot- app can also send each new M-Pesa transaction to your server the moment it arrives, and you chat with PesaPilot on WhatsApp. Summaries, budget alerts and charts come to you.
 
 Both use the same parser and the same question engine.
 
@@ -55,9 +55,9 @@ Both use the same parser and the same question engine.
 
 ## Quick start: the dashboard on your computer
 
-You need Python 3.11 or newer and an Android phone with PesaPilot. Download the latest APK from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source is in [kotlin_app](./kotlin_app/), with build instructions below.
+You need Python 3.11 or newer and an Android phone with PesaPilot-. Download the latest APK from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source is in [kotlin_app](./kotlin_app/), with build instructions below.
 
-1. On the phone, open PesaPilot, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
+1. On the phone, open PesaPilot-, allow SMS access and tap **Export all M-Pesa messages (CSV)**.
 2. Copy the file into `data/raw`. Add more files later; a transaction found in two files is counted once.
 3. Run the dashboard:
 
@@ -70,7 +70,7 @@ DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.add
 
 4. To catch up later, export only the new messages, copy the file into `data/raw` and press **Refresh data**.
 
-**No copying at all:** in PesaPilot 1.3 and newer, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
+**No copying at all:** in PesaPilot- 1.3 and newer, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
 
 Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them. The dashboard refuses to run inside Docker or on a server, and without a password it only answers on `localhost`. CSV files are git-ignored so your messages are never committed by accident.
 
@@ -97,9 +97,9 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 ## The WhatsApp assistant
 
-> The currently released APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build the PesaPilot Android app from this repository with your server URL configured; see [the build instructions](#build).
+> The currently released APK sends to the maintainer's PesaPilot server. CSV export works without a server. To use your own server, build the PesaPilot- Android app from this repository with your server URL configured; see [the build instructions](#build).
 
-A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaPilot, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
+A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaPilot-, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
 ```mermaid
 flowchart LR
@@ -107,7 +107,7 @@ flowchart LR
     B -->|internal token| C[core<br/>FastAPI]
     C --> D[(PostgreSQL<br/>row level security)]
     W[worker<br/>summaries, alerts] --> D
-    P[PesaPilot app] -->|HTTPS, device key| X[nginx]
+    P[PesaPilot- app] -->|HTTPS, device key| X[nginx]
     X --> A[api<br/>FastAPI]
     A --> D
 ```
@@ -125,7 +125,7 @@ flowchart LR
 | Send | Result |
 | --- | --- |
 | an invite code | Starts registration |
-| `link`, `devices`, `unlink` | Connect, list or remove PesaPilot phones |
+| `link`, `devices`, `unlink` | Connect, list or remove PesaPilot- phones |
 | `today`, `week`, `month` | Summaries |
 | `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries (daily at 22:00 Nairobi time) |
 | `set budget food 5000`, `budgets` | Budgets and status |
@@ -243,7 +243,7 @@ Everything lives in `.env` (see `.env.example`).
 | `PP_SIGNUPS_OPEN`, `PP_MAX_USERS` | `true`, `500` | Registration switch and cap. |
 | `PP_MAX_TRANSACTIONS_PER_USER` | `100000` | Per-account cap. |
 | `PP_DEVICE_DAILY_MESSAGES` | `20000` | Messages one phone may send per day. |
-| `PP_APP_DOWNLOAD_URL` | empty | Where new users get the PesaPilot Android app. |
+| `PP_APP_DOWNLOAD_URL` | empty | Where new users get the PesaPilot- Android app. |
 | `PP_LLM_DAILY_LIMIT`, `PP_AI_PER_MIN` | `20`, `20` | AI limits. `0` removes the cap. |
 | `PP_DAILY_SUMMARY_HOUR` | `22` | Nairobi hour for the daily summary. |
 | `BOT_PROXY_URL` | unset | Outbound proxy if WhatsApp refuses a datacenter IP. |
@@ -257,7 +257,7 @@ Everything lives in `.env` (see `.env.example`).
 Any single layer can fail, so each one limits what the next has to trust.
 
 - **Your computer.** The dashboard reads local files only (the one thing that can leave is a question's text if you set `GROQ_API_KEY`), refuses to run on a server, locks out repeated wrong passwords and writes its state files with owner-only permissions. CSV loading caps file size and count, ignores symlinks that point outside the folder and treats every field as untrusted text.
-- **The phone.** PesaPilot stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. Backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas.
+- **The phone.** PesaPilot- stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. Backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas.
 - **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused.
 - **Isolation.** PostgreSQL row-level security separates every user. API and worker roles are not owners and cannot bypass it. Sensitive operations are `SECURITY DEFINER` functions with a pinned `search_path`.
 - **Questions to SQL.** Generated SQL runs at temperature zero through a pattern allow list, read-only, with a timeout, as a role that reads two tables under row-level security. The offline dashboard never runs generated SQL.
@@ -293,16 +293,16 @@ Checked against a real phone export of 3,683 M-Pesa messages:
 | Symptom | Fix |
 | --- | --- |
 | Dashboard says no data | Put the CSV in `data/raw` and press **Refresh data** |
-| A file is listed as a problem | It has no `body` column, so it is not a PesaPilot export |
+| A file is listed as a problem | It has no `body` column, so it is not a PesaPilot- export |
 | Containers cannot reach PostgreSQL | Check `listen_addresses`, `pg_hba.conf`, and reload PostgreSQL |
 | `migrate` key error | The three keys must differ and match the stored context key |
 | Migration drift | `0001_init.sql` was changed after being applied; restore it |
 | No QR code | `docker compose logs -f bot`, and reset the WhatsApp link if stale |
 | Host error | `PP_ALLOWED_HOSTS` is missing the host you are using |
 | Users unrecognised after editing `.env` | A key or token changed; restore the originals |
-## PesaPilot Android app
+## PesaPilot- Android app
 
-The PesaPilot Android app does two jobs, and the first needs no server at all:
+The PesaPilot- Android app does two jobs, and the first needs no server at all:
 
 1. **Export your M-Pesa messages to a CSV file** for the PesaPilot dashboard on your computer. This replaces SMS Backup & Restore.
 2. **Optionally send every new M-Pesa transaction to your PesaPilot server** so you can chat about your money on WhatsApp.
@@ -311,7 +311,7 @@ Only messages from `MPESA` are ever read. Every other message stays untouched.
 
 ### Export your messages
 
-1. Open PesaPilot and tap **Allow SMS access**.
+1. Open PesaPilot- and tap **Allow SMS access**.
 2. Tap **Export all M-Pesa messages (CSV)**, pick a place such as Downloads, and save.
 3. Copy the file into the `data/raw` folder of PesaPilot on your computer.
 4. Later, tap **Export only new messages since last export** and copy that file too. Overlap between files is harmless because the dashboard counts each transaction once.
@@ -320,7 +320,7 @@ The file has one row per message: `code, received_at_ms, received_at, sender, bo
 
 ### Automatic CSV, no tapping
 
-Tap **Choose auto-save folder** once and pick a folder. From then on PesaPilot keeps `pesasync-mpesa-latest.csv` up to date inside it: shortly after every new M-Pesa message, and again every 15 minutes as a safety net. It only rewrites the file when something changed. Point Syncthing, Google Drive or OneDrive at that folder and the file reaches `data/raw` on your computer by itself. The manual export buttons keep working.
+Tap **Choose auto-save folder** once and pick a folder. From then on PesaPilot- keeps `pesasync-mpesa-latest.csv` up to date inside it: shortly after every new M-Pesa message, and again every 15 minutes as a safety net. It only rewrites the file when something changed. Point Syncthing, Google Drive or OneDrive at that folder and the file reaches `data/raw` on your computer by itself. The manual export buttons keep working.
 
 If Android takes back access to the folder, the app says so on screen; choose the folder again.
 
@@ -329,7 +329,7 @@ If Android takes back access to the folder, the app says so on screen; choose th
 A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN). Then:
 
 1. Send `link` on WhatsApp and enter your PIN. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
-2. Type it into PesaPilot and tap **Link this phone**.
+2. Type it into PesaPilot- and tap **Link this phone**.
 3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp.
 
 #### Why syncing no longer needs a tap
@@ -347,8 +347,8 @@ A new user first registers with PesaPilot on WhatsApp (invite code, consent, PIN
 
 Some phones stop background apps aggressively, especially Tecno, Infinix, itel, Xiaomi, Oppo, Vivo and Huawei. The **Keep it running** section of the app has buttons for the two settings that matter:
 
-- **Allow background running** asks Android to exempt PesaPilot from battery optimisation.
-- **Auto-start settings** opens the phone's Auto-start or Protected apps list when the brand has one. Switch PesaPilot on there.
+- **Allow background running** asks Android to exempt PesaPilot- from battery optimisation.
+- **Auto-start settings** opens the phone's Auto-start or Protected apps list when the brand has one. Switch PesaPilot- on there.
 
 Do not use **Force stop**: Android then ignores the app until you open it again.
 
@@ -392,8 +392,8 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 ### Install on a phone
 
 1. Open the APK and allow installing from this source.
-2. Open PesaPilot and tap **Allow SMS access**.
-3. On Android 13 and newer, an app installed from a file can be blocked from SMS access. Open **Settings, Apps, PesaPilot**, tap the three dots, choose **Allow restricted settings**, and try again.
+2. Open PesaPilot- and tap **Allow SMS access**.
+3. On Android 13 and newer, an app installed from a file can be blocked from SMS access. Open **Settings, Apps, PesaPilot-**, tap the three dots, choose **Allow restricted settings**, and try again.
 4. Open the app once after installing or updating. Android does not deliver messages to an app that has never been opened.
 
 ### How sync behaves
