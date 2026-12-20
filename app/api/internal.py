@@ -299,8 +299,8 @@ def _issue_device_code(db, uid: str) -> Reply:
         return ['I could not create a code right now. Try again in a minute.']
     audit(uid, 'device_code_issued', role='pp_worker')
     return [
-        f'Your PesaSync code: {format_device_code(code)}\n'
-        f'Open the PesaSync app and type it in. It works once and expires in {DEVICE_CODE_TTL // 60} minutes.'
+        f'Open PesaSync and enter the code in the next message. It works once and expires in {DEVICE_CODE_TTL // 60} minutes.',
+        format_device_code(code),
     ]
 
 
