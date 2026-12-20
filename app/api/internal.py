@@ -145,8 +145,8 @@ def _consent_text() -> str:
 
 def _app_line() -> str:
     if APP_DOWNLOAD_URL:
-        return f'Get the PesaPilot app: {APP_DOWNLOAD_URL}'
-    return 'Ask the administrator for the PesaPilot app.'
+        return f'Get the PesaPilot- app: {APP_DOWNLOAD_URL}'
+    return 'Ask the administrator for the PesaPilot- app.'
 
 
 def _welcome_text() -> str:
@@ -171,14 +171,14 @@ def _need_data_text() -> str:
 
 def _retired_upload_text() -> str:
     return (
-        'Uploading a backup file is not needed. The PesaPilot app sends your M-Pesa messages by itself: '
+        'Uploading a backup file is not needed. The PesaPilot- app sends your M-Pesa messages by itself: '
         f'{_app_line()} Then send "link" here to connect it.'
     )
 
 
 def _no_paste_text() -> str:
     return (
-        'I do not take pasted M-Pesa messages. The PesaPilot app on your phone sends every new message by itself, '
+        'I do not take pasted M-Pesa messages. The PesaPilot- app on your phone sends every new message by itself, '
         'so there is nothing to type. If you included your PIN in that message, please delete it from this chat. '
         'To connect the app, send "link".'
     )
@@ -279,7 +279,7 @@ def _format_stamp(value) -> str:
 def _devices_text(db, uid: str) -> Reply:
     devices = db.list_devices(uid)
     if not devices:
-        return ['No phone is linked yet. Send "link" to connect the PesaPilot app.']
+        return ['No phone is linked yet. Send "link" to connect the PesaPilot- app.']
     lines = ['Linked phones:']
     for index, device in enumerate(devices, start=1):
         lines.append(
@@ -299,7 +299,7 @@ def _issue_device_code(db, uid: str) -> Reply:
         return ['I could not create a code right now. Try again in a minute.']
     audit(uid, 'device_code_issued', role='pp_worker')
     return [
-        f'The next message is your code. Tap and hold it, choose Copy, then paste it into PesaPilot. '
+        f'The next message is your code. Tap and hold it, choose Copy, then paste it into PesaPilot-. '
         f'It works once and expires in {DEVICE_CODE_TTL // 60} minutes.',
         format_device_code(code),
     ]

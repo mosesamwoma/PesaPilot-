@@ -496,7 +496,7 @@ def _tx(n: int) -> str:
 
 def _empty_note(frame: pd.DataFrame, what: str, label: str) -> str:
     if frame.empty:
-        return 'I have no transactions for you yet. Connect your phone with the PesaPilot app: send "link" here and type the code into the app.'
+        return 'I have no transactions for you yet. Connect your phone with the PesaPilot- app: send "link" here and type the code into the app.'
     latest = pd.Timestamp(frame['timestamp'].max())
     return (
         f'I found no {what} for {label}. Your latest transaction is from {_fmt_when(latest)}. '
@@ -560,7 +560,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     if frame is None or frame.empty:
         looks_data = bool(_VOCAB_SET & set(tokens)) or bool(_BALANCE_RE.search(q))
         if looks_data:
-            return QAResult('I have no transactions for you yet. Connect your phone with the PesaPilot app (send "link" here), then ask again.', 'empty')
+            return QAResult('I have no transactions for you yet. Connect your phone with the PesaPilot- app (send "link" here), then ask again.', 'empty')
         return None
 
     n = _extract_count(q, None)
@@ -954,7 +954,7 @@ def fallback_text(frame: Optional[pd.DataFrame]) -> str:
 
 def budget_plan_fallback(frame: Optional[pd.DataFrame]) -> str:
     if frame is None or frame.empty:
-        return 'I need some transaction history first. Connect your phone with the PesaPilot app (send "link" here), then ask again.'
+        return 'I need some transaction history first. Connect your phone with the PesaPilot- app (send "link" here), then ask again.'
     end = pd.Timestamp(frame['timestamp'].max()).normalize()
     window = frame[frame['date'] >= end - pd.Timedelta(days=29)]
     spend = window[window['is_spend']]

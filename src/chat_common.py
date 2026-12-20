@@ -225,10 +225,10 @@ def help_text(dashboard: bool = False) -> str:
     return HELP_SECTIONS.format(
         account=(
             "\n**YOUR PHONE AND ACCOUNT**:\n"
-            "  • The PesaPilot app sends new M-Pesa messages by itself, nothing to paste or upload\n"
+            "  • The PesaPilot- app sends new M-Pesa messages by itself, nothing to paste or upload\n"
             "  • \"Dashboard\" → private web dashboard link\n"
             "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
-            "  • \"Link\" → code to connect the PesaPilot app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
+            "  • \"Link\" → code to connect the PesaPilot- app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
         ),
         anomaly_page="",
@@ -350,8 +350,8 @@ def period_label(days: Optional[int]) -> str:
 def daily_summary_text(summary: Dict, manual_sms_hint: bool = True) -> str:
     if not summary or summary.get('total_transactions', 0) == 0:
         hint = (
-            "If you expected some, open the PesaPilot app so it can catch up."
-            if manual_sms_hint else "Export a fresh CSV from the PesaPilot app and copy it into data/raw."
+            "If you expected some, open the PesaPilot- app so it can catch up."
+            if manual_sms_hint else "Export a fresh CSV from the PesaPilot- app and copy it into data/raw."
         )
         return f"No transactions recorded today.\n\n{hint}"
 
