@@ -70,7 +70,7 @@ DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.add
 
 4. To catch up later, export only the new messages, copy the file into `data/raw` and press **Refresh data**.
 
-**No copying at all:** in PesaPilot- 1.3 and newer, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
+**No copying at all:** in PesaPilot- 1.0.0, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
 
 Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them. The dashboard refuses to run inside Docker or on a server, and without a password it only answers on `localhost`. CSV files are git-ignored so your messages are never committed by accident.
 

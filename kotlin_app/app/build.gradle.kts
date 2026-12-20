@@ -24,8 +24,8 @@ android {
         applicationId = "com.pesapilot.sync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 1
+        versionName = "1.0.0"
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.trimEnd('/')}\"")
         buildConfigField("String", "WHATSAPP_NUMBER", "\"$whatsappNumber\"")
     }
