@@ -35,7 +35,6 @@ object CsvExport {
         return count
     }
 
-    // Cheap "has anything changed" check: how many M-Pesa messages there are and the newest one's time.
     fun fingerprint(context: Context): String {
         var count = 0
         var newest = 0L

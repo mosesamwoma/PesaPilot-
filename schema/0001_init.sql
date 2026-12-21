@@ -1131,12 +1131,12 @@ GRANT EXECUTE ON FUNCTION norm_recipient(text) TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION set_recipient_rules(text[], text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION remove_recipient_rules(text[]) TO pp_worker;
 
--- Fuliza, reversal and savings support: widen the allowed transaction types.
+
 ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_type_check;
 ALTER TABLE transactions ADD CONSTRAINT transactions_type_check
     CHECK (type IN ('credit', 'debit', 'payment', 'withdrawal', 'transfer', 'airtime', 'refund', 'fuliza', 'fuliza_repay',
                     'savings_out', 'savings_in', 'balance'));
 
--- Reversals credited back used to be stored as income. Reclassify them (safe to re-run).
+
 UPDATE transactions SET type = 'refund', category = 'refunds'
 WHERE type = 'credit' AND counterparty = 'M-Pesa Reversal';

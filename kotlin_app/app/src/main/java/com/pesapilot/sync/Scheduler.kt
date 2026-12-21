@@ -37,7 +37,6 @@ object Scheduler {
             .enqueueUniqueWork(EXPORT_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
-    // Makes sure the 15 minute safety net exists whenever something needs it.
     fun ensure(context: Context) {
         val settings = AppSettings(context)
         if (settings.isLinked() || settings.autoExportEnabled) schedulePeriodic(context)

@@ -10,9 +10,9 @@ from typing import Dict, List, Tuple
 import matplotlib
 
 matplotlib.use('Agg')
-import matplotlib.pyplot as plt  # noqa: E402
-import pandas as pd  # noqa: E402
-from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
+import matplotlib.pyplot as plt
+import pandas as pd
+from matplotlib.backends.backend_pdf import PdfPages
 
 
 def months_available(frame: pd.DataFrame) -> List[pd.Timestamp]:
@@ -129,7 +129,6 @@ def build_excel(frame: pd.DataFrame, month: pd.Timestamp) -> bytes:
             out = table.copy()
             if name == 'Transactions' and 'When' in out.columns:
                 out['When'] = pd.to_datetime(out['When']).dt.strftime('%Y-%m-%d %H:%M')
-            # Same rule as build_csv: openpyxl turns text starting with = into a live formula.
             for column in out.columns:
                 out[column] = out[column].map(lambda v: "'" + v if isinstance(v, str) and v[:1] in ('=', '+', '-', '@') else v)
             out.to_excel(writer, sheet_name=name, index=False)
@@ -138,7 +137,7 @@ def build_excel(frame: pd.DataFrame, month: pd.Timestamp) -> bytes:
 
 def excel_available() -> bool:
     try:
-        import openpyxl  # noqa: F401
+        import openpyxl
         return True
     except ImportError:
         return False
@@ -147,7 +146,6 @@ def excel_available() -> bool:
 def build_csv(frame: pd.DataFrame, month: pd.Timestamp) -> bytes:
     listing = tables(frame, month)['Transactions'].copy()
     listing['When'] = pd.to_datetime(listing['When']).dt.strftime('%Y-%m-%d %H:%M')
-    # Neutralise spreadsheet formulas in text columns so a hostile recipient name cannot run in Excel.
     for column in ('Recipient', 'Category', 'Type'):
         listing[column] = listing[column].astype(str).map(lambda v: "'" + v if v[:1] in ('=', '+', '-', '@') else v)
     return listing.to_csv(index=False).encode('utf-8')

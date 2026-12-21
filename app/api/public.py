@@ -73,8 +73,6 @@ class DeviceBatchRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     public_base_url()
-    # Linking a phone hashes the code with PP_HMAC_KEY; refuse to start without
-    # it instead of answering every link attempt with a 500.
     hmac_key()
     database('pp_api')
     yield

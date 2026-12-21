@@ -112,9 +112,6 @@ class MpesaParser:
     )
     _COST_RE = re.compile(r'transaction\s+cost\s*,?\s*' + _AMT, re.IGNORECASE)
     _WALLET_BALANCE_RE = re.compile(r'm-?pesa\s+(?:account\s+)?balance\s+is\s+' + _AMT, re.IGNORECASE)
-    # Safaricom's documented M-Shwari messages:
-    #   "Confirmed. Ksh.1,000 transferred to M-Shwari account on 12/3/26 at 10:00 AM. M-PESA Balance is ..."
-    #   "Confirmed. You have transferred Ksh. 1,000 from your M-Shwari account on ..."
     _SAVINGS_OUT_RE = re.compile(_AMT + r'\s+transferred\s+to\s+m-?shwari', re.IGNORECASE)
     _SAVINGS_IN_RE = re.compile(
         r'you\s+have\s+transferred\s+' + _AMT + r'\s+from\s+your\s+m-?shwari', re.IGNORECASE,
@@ -149,8 +146,6 @@ class MpesaParser:
 
     @staticmethod
     def fuliza_borrow_id(parent_code: str) -> str:
-        # A Fuliza borrow SMS carries the SAME code as the payment it topped up, so it
-        # gets its own deterministic id (still 10 characters of A-Z0-9, safe to re-import).
         return 'FZ' + hashlib.sha1(parent_code.encode('ascii', 'ignore')).hexdigest()[:8].upper()
 
     def _build_balance_or_savings_record(self, body: str) -> Optional[dict]:

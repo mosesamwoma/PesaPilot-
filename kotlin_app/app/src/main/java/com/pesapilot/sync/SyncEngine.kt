@@ -65,7 +65,6 @@ object SyncEngine {
         }
     }
 
-    // Returns null once every entry is settled, or the outcome the whole run should stop with.
     private fun send(
         api: ApiClient,
         key: String,
@@ -112,8 +111,6 @@ object SyncEngine {
                 return SyncOutcome.RETRY
             }
             code == 400 || code == 413 || code == 422 -> {
-                // The server rejected the content of this batch. Split it until the one bad message is
-                // found and skip only that one, so a single odd SMS can never hold back (or erase) the rest.
                 if (entries.size == 1) {
                     store.setState(listOf(entries[0].id), 2)
                     settings.lastError = "Skipped one message the server could not read"
@@ -125,8 +122,6 @@ object SyncEngine {
                 return send(api, key, entries.subList(middle, entries.size), store, settings, deadline)
             }
             else -> {
-                // 403, 404, 405 and the like mean the server address or setup is wrong, not the messages.
-                // Keep everything queued and try again later.
                 settings.lastError = "Server refused the request (code $code), will retry"
                 return SyncOutcome.RETRY
             }

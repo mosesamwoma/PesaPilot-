@@ -4,9 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 
-// Keeps one CSV up to date inside a folder the person picked once, so nothing has to be tapped.
-// Point a sync tool (Syncthing, Google Drive, OneDrive) at that folder and the file lands on the
-// computer by itself. The dashboard reads every CSV in data/raw and counts each transaction once.
+
+
+
 object AutoExport {
     const val FILE_NAME = "pesasync-mpesa-latest.csv"
 

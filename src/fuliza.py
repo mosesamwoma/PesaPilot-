@@ -41,18 +41,12 @@ def summarize(frame: pd.DataFrame) -> Dict:
     out['access_fees'] = round(float(borrow['transaction_cost'].sum()), 2)
     out['repaid'] = round(float(repay['amount'].sum()), 2)
     owed = out['borrowed'] + out['access_fees']
-    # Daily maintenance fees are not in the borrow SMS; they show up as repayments larger than what
-    # was borrowed plus the access fee.
-    # Only repayments from the first visible borrow onwards can be matched against what was borrowed.
-    # A repayment of Fuliza taken before your oldest message says nothing about fees.
     if borrow.empty:
         matched_repaid = 0.0
     else:
         matched_repaid = float(repay[repay['timestamp'] >= borrow['timestamp'].min()]['amount'].sum())
     out['extra_fees'] = round(max(0.0, matched_repaid - owed), 2)
     out['total_cost'] = round(out['access_fees'] + out['extra_fees'], 2)
-    # "Fully pay" repayments reset the balance to exactly zero, so only count what happened after the
-    # last one. That keeps the figure right even if you borrowed before your oldest message.
     cleared_rows = repay[repay['recipient'].astype(str).str.contains('cleared', case=False, na=False)]
     cutoff = pd.Timestamp(cleared_rows['timestamp'].max()) if not cleared_rows.empty else None
     if cutoff is not None:
@@ -80,7 +74,6 @@ def _day(ts) -> str:
 def describe(frame: pd.DataFrame, label: str = 'all time', full: Optional[pd.DataFrame] = None) -> str:
     s = summarize(frame)
     if full is not None:
-        # What you owe now depends on everything that happened, not just the period asked about.
         s['outstanding'] = summarize(full)['outstanding']
         s['cleared'] = s['outstanding'] < 0.5
     if s['borrows'] == 0 and s['repayments'] == 0:

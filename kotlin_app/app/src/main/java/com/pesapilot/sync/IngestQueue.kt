@@ -24,7 +24,6 @@ object IngestQueue {
     fun acceptAndSync(context: Context, messages: List<IncomingSms>) {
         val settings = AppSettings(context)
         if (settings.autoExportEnabled) {
-            // The inbox may not hold this message yet, so the export waits a moment before it reads.
             Scheduler.exportSoon(context)
         }
         if (!settings.isLinked()) return

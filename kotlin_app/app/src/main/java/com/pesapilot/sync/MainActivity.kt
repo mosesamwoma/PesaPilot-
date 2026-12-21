@@ -46,7 +46,6 @@ class MainActivity : AppCompatActivity() {
 
     private var lastSignature = ""
 
-    // Redraw only when something on screen would change, so taps and scrolling are never interrupted.
     private fun signature(): String {
         val counts = Store.get(this).counts()
         return listOf(

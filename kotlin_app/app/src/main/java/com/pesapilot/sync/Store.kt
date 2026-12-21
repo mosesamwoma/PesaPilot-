@@ -25,7 +25,6 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            // Version 1 keyed rows by the M-Pesa code alone, which dropped Fuliza follow-up messages.
             db.beginTransaction()
             try {
                 db.execSQL("DROP INDEX IF EXISTS idx_msgs_state")
@@ -90,8 +89,6 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
         }
     }
 
-    // Messages the server once called unreadable are skipped for good. When the server learns a new message
-    // format they would never be sent again, so after an update they are queued once more.
     fun requeueSkipped() {
         writableDatabase.execSQL("UPDATE msgs SET state = 0, attempts = 0 WHERE state = 2")
     }
@@ -115,9 +112,6 @@ class Store private constructor(context: Context) : SQLiteOpenHelper(context, "p
         return Counts(pending, sent, unreadable)
     }
 
-    // Version 1 rows were given the id "<code>:v1" because their text is encrypted. Give each one its real
-    // id now. A row whose real id already exists is a duplicate from a re-scan, so it is removed and its
-    // sent or skipped state is handed to the surviving row. Safe to run any number of times.
     fun normalizeLegacy(vault: Vault): Int {
         val db = writableDatabase
         val legacy = ArrayList<Triple<String, ByteArray, Int>>()

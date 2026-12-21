@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Release signing: put keystore.properties next to settings.gradle.kts (it is git-ignored). When the
-// file is missing, release builds are simply left unsigned instead of failing.
+
+
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 if (keystorePropertiesFile.exists()) {

@@ -27,7 +27,6 @@ class AppSettings(context: Context) {
     }
 
     fun clearLink() {
-        // Only forget the link. Export settings belong to the CSV feature and survive an unlink.
         prefs.edit()
             .remove("key")
             .remove("name")
@@ -40,7 +39,6 @@ class AppSettings(context: Context) {
             .commit()
     }
 
-    // Bumped whenever the server learns to read more kinds of messages.
     var requeueVersion: Int
         get() = prefs.getInt("requeue_version", 0)
         set(value) {
