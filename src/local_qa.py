@@ -29,6 +29,7 @@ _VOCAB = [
     'reversals', 'refund', 'refunds', 'airtime',
 ]
 _VOCAB_SET = set(_VOCAB)
+_MONTH_FULL = ['january', 'february', 'march', 'april', 'august', 'september', 'october', 'november', 'december']
 
 _NUMBER_WORDS = {
     'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
@@ -165,8 +166,8 @@ def _fix_typos(text: str) -> str:
     out = []
     for token in text.split():
         bare = re.sub(r'[^a-z]', '', token)
-        if len(bare) >= 5 and bare not in _VOCAB_SET and token.isalpha():
-            match = difflib.get_close_matches(bare, _VOCAB, n=1, cutoff=0.82)
+        if len(bare) >= 5 and bare not in _VOCAB_SET and bare not in _MONTH_FULL and token.isalpha():
+            match = difflib.get_close_matches(bare, _VOCAB + _MONTH_FULL, n=1, cutoff=0.82)
             if match:
                 out.append(match[0])
                 continue
@@ -702,7 +703,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     if _FLOW_RE.search(q) and not recipients and not category:
         return _net_text(frame, period, today)
 
-    if _COMPARE_RE.search(q) and ('month' in q or 'week' in q):
+    if _COMPARE_RE.search(q) and ('month' in q or 'week' in q) and not re.search(r'\b(?:before|ago|previous)\b', q):
         return _compare(frame, q, direction, today)
 
     if _BUSIEST_RE.search(q) and not _LAST_RE.search(q_intent):

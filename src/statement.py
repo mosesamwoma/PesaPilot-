@@ -129,6 +129,9 @@ def build_excel(frame: pd.DataFrame, month: pd.Timestamp) -> bytes:
             out = table.copy()
             if name == 'Transactions' and 'When' in out.columns:
                 out['When'] = pd.to_datetime(out['When']).dt.strftime('%Y-%m-%d %H:%M')
+            # Same rule as build_csv: openpyxl turns text starting with = into a live formula.
+            for column in out.columns:
+                out[column] = out[column].map(lambda v: "'" + v if isinstance(v, str) and v[:1] in ('=', '+', '-', '@') else v)
             out.to_excel(writer, sheet_name=name, index=False)
     return buffer.getvalue()
 

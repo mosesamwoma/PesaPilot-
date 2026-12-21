@@ -716,7 +716,7 @@ def _spread_chart(ctx: Ctx, kind: str) -> Dict:
     min_samples = 3 if kind in ('violin', 'strip', 'swarm') else 2
     sub, label, metric, order = _group_frame(ctx, 8 if kind in ('violin', 'swarm') else 12, min_samples)
     if kind == 'swarm' and len(sub) > 700:
-        sub = sub.groupby(label, group_keys=False).apply(lambda g: g.sample(min(len(g), 90), random_state=1))
+        sub = sub.sample(frac=1, random_state=1).groupby(label, sort=False).head(90)
     ctx.resize(len(order), 'v')
     skew = _skewed(sub[metric])
     pal = sns.color_palette('viridis', n_colors=len(order))
@@ -1011,7 +1011,7 @@ def render_line(ctx: Ctx, area: bool = False) -> Dict:
         rule = _bucket(span)
         top = ctx.df.groupby(key)['amount'].sum().sort_values(ascending=False).head(min(ctx.top_n, 6)).index
         sub = ctx.df[ctx.df[key].isin(top)].copy()
-        sub['bucket'] = sub['timestamp'].dt.to_period(rule.split('-')[0] if rule != 'W-SUN' else 'W-SUN').dt.start_time
+        sub['bucket'] = sub['timestamp'].dt.to_period({'MS': 'M'}.get(rule, rule)).dt.start_time
         value = 'amount' if metric == 'average' else metric
         agg = 'mean' if metric == 'average' else ('size' if metric == 'count' else 'sum')
         long = sub.groupby(['bucket', key])[value].agg(agg).unstack(fill_value=0.0)
