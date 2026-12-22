@@ -14,11 +14,11 @@ class Vault {
     private val ivSize = 12
     private val tagBits = 128
 
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(keyLock) {
         val store = KeyStore.getInstance("AndroidKeyStore")
         store.load(null)
         val existing = store.getKey(alias, null)
-        if (existing is SecretKey) return existing
+        if (existing is SecretKey) return@synchronized existing
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -27,7 +27,11 @@ class Vault {
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey()
+        generator.generateKey()
+    }
+
+    private companion object {
+        val keyLock = Any()
     }
 
     fun encrypt(plain: ByteArray): ByteArray {

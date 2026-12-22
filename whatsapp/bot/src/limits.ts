@@ -48,13 +48,18 @@ export class Semaphore {
   async run<T>(task: () => Promise<T>): Promise<T> {
     if (this.active >= this.limit) {
       await new Promise<void>((resolve) => this.waiters.push(resolve));
+    } else {
+      this.active += 1;
     }
-    this.active += 1;
     try {
       return await task();
     } finally {
-      this.active -= 1;
-      this.waiters.shift()?.();
+      const next = this.waiters.shift();
+      if (next === undefined) {
+        this.active -= 1;
+      } else {
+        next();
+      }
     }
   }
 }

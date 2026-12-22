@@ -33,10 +33,13 @@ mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y-%m-%d-%H%M)"
 TARGET="$BACKUP_DIR/pesapilot-$STAMP.dump"
 PARTIAL="$TARGET.partial"
+trap 'rm -f "$PARTIAL"' EXIT
 
-PGPASSWORD="$DB_PASSWORD" PGSSLMODE="$DB_SSLMODE" \
-    ${DB_SSLROOTCERT:+PGSSLROOTCERT="$DB_SSLROOTCERT"} \
-    pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -Fc --no-owner "$DB_NAME" > "$PARTIAL"
+PG_ENV=(PGPASSWORD="$DB_PASSWORD" PGSSLMODE="$DB_SSLMODE")
+if [ -n "$DB_SSLROOTCERT" ]; then
+  PG_ENV+=(PGSSLROOTCERT="$DB_SSLROOTCERT")
+fi
+env "${PG_ENV[@]}" pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -Fc --no-owner "$DB_NAME" > "$PARTIAL"
 pg_restore --list "$PARTIAL" > /dev/null
 mv "$PARTIAL" "$TARGET"
 chmod 600 "$TARGET"

@@ -41,7 +41,7 @@ function proxyUrl(env: NodeJS.ProcessEnv): string | null {
 function isPrivateHost(host: string): boolean {
   if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return true;
   if (!host.includes('.')) return true;
-  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+  return /^(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/.test(host);
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {

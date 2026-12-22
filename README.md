@@ -1,7 +1,5 @@
 # PesaPilot-
 
-<p align="center"><img src="_assets/WhatsApp%20Video%202026-12-21%20at%2008.05.30.gif" alt="PesaPilot- dashboard demo" width="280"></p>
-
 **Your M-Pesa, understood.** PesaPilot- turns the M-Pesa messages on your phone into plain-English answers, charts, budgets, forecasts and alerts. Ask "how much did I spend on food last month?", "which payments were free?" or "did I use Fuliza?" and get a straight answer from your own numbers.
 
 It is free, open source and self-hosted. Your messages stay on your phone, your computer or a server you control.
@@ -56,8 +54,6 @@ Both use the same parser and the same question engine.
 ---
 
 ## Quick start: the dashboard on your computer
-
-<p align="center"><img src="_assets/screenshot-2026-12-21_08-09-14-brave-origin.png" alt="PesaPilot- Streamlit dashboard landing page" width="100%"></p>
 
 You need Python 3.11 or newer and an Android phone with PesaPilot-. Download the latest APK from [Releases](https://github.com/mosesamwoma/PesaPilot-/releases), open it on the phone and allow installing from that source. The Android app's source is in [kotlin_app](./kotlin_app/), with build instructions below.
 

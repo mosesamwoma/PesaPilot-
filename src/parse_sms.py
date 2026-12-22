@@ -254,7 +254,9 @@ class MpesaParser:
             in_body = self._body_datetime(body)
             received = from_epoch_ms(received_ms) if received_ms else None
             if received is not None:
-                timestamp = in_body if (in_body is not None and abs(received - in_body) > timedelta(minutes=10)) else received
+                is_reversal = self._REVERSAL_RE.search(body) is not None
+                late = in_body is not None and abs(received - in_body) > timedelta(minutes=10)
+                timestamp = in_body if (late and not is_reversal) else received
             else:
                 timestamp = in_body or now
             if timestamp > now + timedelta(days=1):

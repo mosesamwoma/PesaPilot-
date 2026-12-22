@@ -520,25 +520,32 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 null
             }
-            val outcome: String = when {
-                result == null || result.code == 0 -> "Could not reach the server. Check your internet connection and try again."
-                result.code == 200 -> {
-                    val key = ResponseParse.deviceKey(result.body)
-                    if (key == null) {
-                        "The server gave an unexpected reply. Try again."
-                    } else {
-                        AppSettings(appContext).saveLink(key, name)
-                        InboxScanner.scan(appContext, true)
-                        AppSettings(appContext).scanned = true
-                        Scheduler.schedulePeriodic(appContext)
-                        Scheduler.syncSoon(appContext)
-                        "Linked. Importing your M-Pesa history now."
+            val outcome: String = try {
+                when {
+                    result == null || result.code == 0 -> "Could not reach the server. Check your internet connection and try again."
+                    result.code == 200 -> {
+                        val key = ResponseParse.deviceKey(result.body)
+                        if (key == null) {
+                            "The server gave an unexpected reply. Try again."
+                        } else {
+                            AppSettings(appContext).saveLink(key, name)
+                            try {
+                                InboxScanner.scan(appContext, true)
+                                AppSettings(appContext).scanned = true
+                            } catch (e: Exception) {
+                            }
+                            Scheduler.schedulePeriodic(appContext)
+                            Scheduler.syncSoon(appContext)
+                            "Linked. Importing your M-Pesa history now."
+                        }
                     }
+                    result.code == 401 -> "That code is wrong or has expired. Send \"link\" on WhatsApp for a new one."
+                    result.code == 409 -> ResponseParse.detail(result.body) ?: "This account cannot link another phone."
+                    result.code == 429 -> "Too many attempts. Wait a few minutes and try again."
+                    else -> "The server could not link this phone (code ${result.code})."
                 }
-                result.code == 401 -> "That code is wrong or has expired. Send \"link\" on WhatsApp for a new one."
-                result.code == 409 -> ResponseParse.detail(result.body) ?: "This account cannot link another phone."
-                result.code == 429 -> "Too many attempts. Wait a few minutes and try again."
-                else -> "The server could not link this phone (code ${result.code})."
+            } catch (e: Exception) {
+                "Something went wrong while linking. Try again in a moment."
             }
             runOnUiThread {
                 busy = false

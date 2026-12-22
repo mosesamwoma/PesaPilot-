@@ -30,6 +30,7 @@ _VOCAB = [
 ]
 _VOCAB_SET = set(_VOCAB)
 _MONTH_FULL = ['january', 'february', 'march', 'april', 'august', 'september', 'october', 'november', 'december']
+_MONTH_LEAD = {'in', 'during', 'since', 'until', 'between'}
 
 _NUMBER_WORDS = {
     'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
@@ -163,11 +164,15 @@ _CAPABILITIES = (
 
 
 def _fix_typos(text: str) -> str:
+    tokens = text.split()
     out = []
-    for token in text.split():
+    for index, token in enumerate(tokens):
         bare = re.sub(r'[^a-z]', '', token)
         if len(bare) >= 5 and bare not in _VOCAB_SET and bare not in _MONTH_FULL and token.isalpha():
-            match = difflib.get_close_matches(bare, _VOCAB + _MONTH_FULL, n=1, cutoff=0.82)
+            previous = tokens[index - 1] if index > 0 else ''
+            following = tokens[index + 1] if index + 1 < len(tokens) else ''
+            month_context = previous in _MONTH_LEAD or re.fullmatch(r'20\d\d', following) is not None
+            match = difflib.get_close_matches(bare, _VOCAB + _MONTH_FULL if month_context else _VOCAB, n=1, cutoff=0.82)
             if match:
                 out.append(match[0])
                 continue

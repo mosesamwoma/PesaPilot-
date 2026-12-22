@@ -16,7 +16,7 @@ from src.parse_sms import MpesaParser
 logger = logging.getLogger(__name__)
 
 _FAILED_RE = re.compile(
-    r'\bfailed\b|insufficient funds|do not have enough money|cancelled the transaction|wrong pin|'
+    r'\bfailed\b|sufficient funds|do not have enough money|cancelled the transaction|wrong pin|'
     r'declined reversal|unable to process|invalid input', re.IGNORECASE,
 )
 MAX_FILE_BYTES = 80 * 1024 * 1024
