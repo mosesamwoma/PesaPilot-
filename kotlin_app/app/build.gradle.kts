@@ -72,7 +72,7 @@ if (keystorePropertiesFile.exists()) {
         rename { "PesaPilot-$appVersionName.apk" }
     }
 
-    tasks.named("assembleRelease").configure {
+    tasks.matching { it.name == "assembleRelease" }.configureEach {
         finalizedBy(copySignedReleaseApk)
     }
 }
