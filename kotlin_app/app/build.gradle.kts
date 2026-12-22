@@ -15,6 +15,7 @@ if (keystorePropertiesFile.exists()) {
 
 val serverUrl: String = (project.findProperty("pesapilotUrl") as String?) ?: "https://pesapilot.duckdns.org"
 val whatsappNumber: String = ((project.findProperty("pesapilotWhatsapp") as String?) ?: "").filter { it.isDigit() }
+val appVersionName = "1.0.0"
 
 android {
     namespace = "com.pesapilot.sync"
@@ -25,7 +26,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = appVersionName
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.trimEnd('/')}\"")
         buildConfigField("String", "WHATSAPP_NUMBER", "\"$whatsappNumber\"")
     }
@@ -61,6 +62,18 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+}
+
+if (keystorePropertiesFile.exists()) {
+    val copySignedReleaseApk = tasks.register<Copy>("copySignedReleaseApk") {
+        from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+        into(layout.buildDirectory.dir("outputs/apk/release"))
+        rename { "PesaPilot-$appVersionName.apk" }
+    }
+
+    tasks.named("assembleRelease").configure {
+        finalizedBy(copySignedReleaseApk)
     }
 }
 

@@ -387,7 +387,7 @@ cd kotlin_app
 ./gradlew :app:installDebug
 ```
 
-The debug APK is written to `kotlin_app/app/build/outputs/apk/debug/app-debug.apk`. For a release variant, run `./gradlew :app:assembleRelease` from `kotlin_app`; this creates an unsigned APK at `kotlin_app/app/build/outputs/apk/release/app-release-unsigned.apk`. Do not distribute the unsigned APK. A release build must be signed with your own keystore before sharing.
+The debug APK at `kotlin_app/app/build/outputs/apk/debug/app-debug.apk` is for testing only; do not upload it as the official release. With signing configured, `./gradlew :app:assembleRelease` creates the signed, versioned APK `kotlin_app/app/build/outputs/apk/release/PesaPilot-1.0.0.apk`. Without `kotlin_app/keystore.properties`, Gradle creates an unsigned APK instead; do not distribute it.
 
 ### A release APK for other people
 
@@ -429,7 +429,7 @@ cd kotlin_app
 ./gradlew :app:assembleRelease
 ```
 
-The signed APK appears in `kotlin_app/app/build/outputs/apk/release/`. Without that file the release build is left unsigned. Never commit the keystore or `kotlin_app/keystore.properties`.
+The signed APK appears at `kotlin_app/app/build/outputs/apk/release/PesaPilot-1.0.0.apk`. Never commit the keystore or `kotlin_app/keystore.properties`.
 
 ### Testing
 
