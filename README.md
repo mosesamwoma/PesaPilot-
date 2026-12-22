@@ -4,6 +4,8 @@
 
 It is free, open source and self-hosted. Your messages stay on your phone, your computer or a server you control.
 
+![PesaPilot- WhatsApp assistant demo](./_assets/WhatsApp%20Video%202026-12-21%20at%2008.05.30.gif)
+
 > PesaPilot- is an independent project. It is not made by, endorsed by or affiliated with Safaricom. M-PESA is a trademark of Safaricom PLC.
 
 ## Two ways to use it
@@ -73,6 +75,8 @@ DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.add
 **No copying at all:** in PesaPilot- 1.0.0, tap **Choose auto-save folder**. The app keeps `pesasync-mpesa-latest.csv` current in that folder. Point Syncthing, Google Drive or OneDrive at it and the file arrives in `data/raw` by itself.
 
 Your category fixes and budgets are saved in `data/processed`, so exporting again never loses them. The dashboard refuses to run inside Docker or on a server, and without a password it only answers on `localhost`. CSV files are git-ignored so your messages are never committed by accident.
+
+![PesaPilot- Streamlit dashboard](./_assets/screenshot-2026-12-21_08-09-14-brave-origin.png)
 
 ### Pages
 
