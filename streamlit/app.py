@@ -16,7 +16,7 @@ import plotly.graph_objects as go
 import pandas as pd
 import logging
 from typing import Optional, Any
-from dashboard import plotly_charts as pc
+import plotly_charts as pc
 from src import assistant, chart_generator, insights as insight_engine
 from src.analyzer import MpesaAnalyzer
 from src.chart_types import RENDERERS

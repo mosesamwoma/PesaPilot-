@@ -67,7 +67,7 @@ You need Python 3.11 or newer and an Android phone with PesaPilot-. Download the
 git clone https://github.com/mosesamwoma/PesaPilot-.git
 cd PesaPilot-
 pip install -r requirements.txt
-DASHBOARD_PASSWORD=choose-a-password streamlit run dashboard/app.py --server.address 127.0.0.1
+DASHBOARD_PASSWORD=choose-a-password streamlit run streamlit/app.py --server.address 127.0.0.1
 ```
 
 4. To catch up later, export only the new messages, copy the file into `data/raw` and press **Refresh data**.
