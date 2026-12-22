@@ -68,7 +68,7 @@ android {
 if (keystorePropertiesFile.exists()) {
     val copySignedReleaseApk = tasks.register<Copy>("copySignedReleaseApk") {
         from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
-        into(layout.buildDirectory.dir("outputs/apk/release"))
+        into(layout.buildDirectory.dir("outputs/official"))
         rename { "PesaPilot-$appVersionName.apk" }
     }
 
