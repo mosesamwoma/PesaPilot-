@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -30,6 +31,7 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -106,6 +108,10 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_TREE) {
             if (resultCode == RESULT_OK) saveFolder(data?.data)
+            return
+        }
+        if (requestCode == REQUEST_DATA) {
+            if (resultCode == RESULT_OK) saveServerData(data?.data)
             return
         }
         if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK) return
@@ -237,6 +243,62 @@ class MainActivity : AppCompatActivity() {
         } catch (e: ActivityNotFoundException) {
             message = "This phone has no file picker. Install Files by Google and try again."
             render()
+        }
+    }
+
+    private fun startDataExport() {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
+        stamp.timeZone = TimeZone.getTimeZone("Africa/Nairobi")
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type = "application/json"
+        intent.putExtra(Intent.EXTRA_TITLE, "pesapilot-data-" + stamp.format(Date()) + ".json")
+        try {
+            startActivityForResult(intent, REQUEST_DATA)
+        } catch (e: ActivityNotFoundException) {
+            message = "This phone has no file picker. Install Files by Google and try again."
+            render()
+        }
+    }
+
+    private fun saveServerData(target: Uri?) {
+        if (target == null) return
+        val appContext = applicationContext
+        busy = true
+        message = "Downloading your PesaPilot- data..."
+        render()
+        background.execute {
+            val outcome = downloadServerData(appContext, target)
+            runOnUiThread {
+                busy = false
+                message = outcome
+                render()
+            }
+        }
+    }
+
+    private fun downloadServerData(appContext: Context, target: Uri): String {
+        val key = AppSettings(appContext).deviceKey() ?: return "This phone is not linked."
+        var status = -1
+        try {
+            val stream = appContext.contentResolver.openOutputStream(target, "wt")
+                ?: return "The file could not be saved. Pick another place, such as Downloads, and try again."
+            stream.use { status = ApiClient(BuildConfig.SERVER_URL, 15000, 120000).downloadExport(key, it) }
+        } catch (e: Exception) {
+            status = -1
+        }
+        if (status != 200) {
+            try {
+                DocumentsContract.deleteDocument(appContext.contentResolver, target)
+            } catch (e: Exception) {
+            }
+        }
+        return when (status) {
+            200 -> "Saved. The file holds your transactions, budgets and settings from PesaPilot-."
+            401 -> "This phone is no longer linked. Link it again to download your data."
+            429 -> "You have downloaded your data a few times already. Try again in an hour."
+            0, -1 -> "Could not download your data. Check your internet connection and try again."
+            else -> "Could not download your data. Try again in a moment."
         }
     }
 
@@ -578,6 +640,7 @@ class MainActivity : AppCompatActivity() {
             root.addView(label(problem, 15f, color(R.color.bad)))
         }
         root.addView(action("Sync now", !busy) { syncNow() })
+        root.addView(action("Download my data (JSON)", !busy) { startDataExport() })
         root.addView(unlinkButton())
     }
 
@@ -643,5 +706,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQUEST_EXPORT = 4711
         private const val REQUEST_TREE = 4712
+        private const val REQUEST_DATA = 4713
     }
 }

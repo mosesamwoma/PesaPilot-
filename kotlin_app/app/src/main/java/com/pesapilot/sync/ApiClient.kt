@@ -1,7 +1,9 @@
 package com.pesapilot.sync
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -23,6 +25,41 @@ class ApiClient(
 
     fun unlink(deviceKey: String): ApiResult =
         request("DELETE", "/v1/device", deviceKey, null)
+
+    @Throws(IOException::class)
+    fun downloadExport(deviceKey: String, target: OutputStream, maxBytes: Long = MAX_EXPORT_BYTES): Int {
+        if (!isSecure) return 0
+        val connection = URL(baseUrl + "/v1/device/export").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", "PesaPilot-/" + BuildConfig.VERSION_NAME)
+            connection.setRequestProperty("Authorization", "Bearer $deviceKey")
+            val status = connection.responseCode
+            if (status != 200) return status
+            val expected = connection.contentLengthLong
+            val buffer = ByteArray(16384)
+            var total = 0L
+            connection.inputStream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) throw IOException("The download was larger than expected")
+                    target.write(buffer, 0, read)
+                }
+            }
+            if (expected >= 0 && total != expected) throw IOException("The download was cut short")
+            target.flush()
+            return status
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     private fun request(method: String, path: String, deviceKey: String?, json: String?): ApiResult {
         if (!isSecure) return ApiResult(0, "")
@@ -52,6 +89,10 @@ class ApiClient(
         } finally {
             connection.disconnect()
         }
+    }
+
+    companion object {
+        const val MAX_EXPORT_BYTES = 128L * 1024 * 1024
     }
 
     private fun readLimited(stream: InputStream): String {

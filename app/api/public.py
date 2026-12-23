@@ -8,7 +8,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -46,6 +46,7 @@ _exchange_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
 _device_link_limiter = SlidingWindowLimiter(8, 300, max_keys=4096)
 _device_fail_limiter = SlidingWindowLimiter(20, 300, max_keys=4096)
 _device_sync_limiter = SlidingWindowLimiter(60, 60, max_keys=4096)
+_device_export_limiter = SlidingWindowLimiter(5, 3600, max_keys=4096)
 
 
 class ExchangeRequest(BaseModel):
@@ -254,8 +255,7 @@ def me(uid: str = Depends(require_session)) -> Dict[str, Any]:
     }
 
 
-@app.get('/v1/me/export')
-def export_data(uid: str = Depends(require_session)) -> Response:
+def _export_json(uid: str, indent: Optional[int]) -> bytes:
     db = _db(uid)
     payload = {
         'profile': db._fetch_one(
@@ -277,8 +277,34 @@ def export_data(uid: str = Depends(require_session)) -> Response:
             'WHERE a.user_id = %s::uuid', (uid,), user_id=uid,
         ),
     }
-    body = json.dumps(payload, default=str, indent=2).encode('utf-8')
+    return json.dumps(payload, default=str, indent=indent).encode('utf-8')
+
+
+@app.get('/v1/me/export')
+def export_data(uid: str = Depends(require_session)) -> Response:
+    body = _export_json(uid, 2)
     audit(uid, 'data_export', role='pp_api')
+    return Response(
+        content=body, media_type='application/json',
+        headers={'Content-Disposition': 'attachment; filename="pesapilot-export.json"'},
+    )
+
+
+@app.get('/v1/device/export')
+def device_export(request: Request) -> Response:
+    key_hash = _device_key_hash(request)
+    limiter_key = key_hash.hex()
+    if not _device_export_limiter.hit(limiter_key):
+        raise too_many(_device_export_limiter, limiter_key)
+    info = _db().device_info(key_hash, False)
+    if not info:
+        ip = client_ip(request)
+        if not _device_fail_limiter.hit(ip):
+            raise too_many(_device_fail_limiter, ip)
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    uid = str(info.get('user_id'))
+    body = _export_json(uid, None)
+    audit(uid, 'data_export', {'by': 'phone', 'device': str(info.get('device_id'))}, role='pp_api')
     return Response(
         content=body, media_type='application/json',
         headers={'Content-Disposition': 'attachment; filename="pesapilot-export.json"'},

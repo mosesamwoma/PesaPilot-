@@ -334,7 +334,7 @@ A new user first registers with PesaPilot- on WhatsApp (invite code, consent, PI
 
 1. Send `link` on WhatsApp and enter your PIN. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
 2. Type it into PesaPilot- and tap **Link this phone**.
-3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp.
+3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp. Tap **Download my data (JSON)** to save everything PesaPilot- stores about you: transactions, budgets and settings.
 
 #### Why syncing no longer needs a tap
 
@@ -387,7 +387,7 @@ cd kotlin_app
 ./gradlew :app:installDebug
 ```
 
-The debug APK at `kotlin_app/app/build/outputs/apk/debug/app-debug.apk` is for testing only; do not upload it as the official release. With signing configured, `./gradlew :app:assembleRelease` creates the signed, versioned APK `kotlin_app/app/build/outputs/official/PesaPilot-1.0.0.apk`. Without `kotlin_app/keystore.properties`, Gradle creates an unsigned APK instead; do not distribute it.
+The debug APK at `kotlin_app/app/build/outputs/apk/debug/app-debug.apk` is for testing only; do not upload it as the official release. With signing configured, `./gradlew :app:assembleRelease` creates the signed, versioned APK `kotlin_app/app/build/outputs/official/PesaPilot-1.0.1.apk`. Without `kotlin_app/keystore.properties`, Gradle creates an unsigned APK instead; do not distribute it.
 
 ### A release APK for other people
 
@@ -415,8 +415,8 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 - Permissions: `RECEIVE_SMS` and `READ_SMS`, `INTERNET` and `ACCESS_NETWORK_STATE`, plus `RECEIVE_BOOT_COMPLETED` (restart the schedule) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the background-running button). No contacts, location, storage or notification permissions. The CSV is written through Android's save-file picker, so the app has no storage access.
 - Messages from other senders are dropped in memory. The sender must be exactly `MPESA` or `M-PESA`.
 - The local queue is encrypted with a key held in the Android Keystore. The device key is stored encrypted. Backups and device transfer are off, and the app trusts only the system certificate store (no user-added certificates, no cleartext).
-- A device key can only add M-Pesa messages and read its own sync status. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
-- Traffic is HTTPS only, redirects are not followed, and replies are size-limited.
+- A device key can add M-Pesa messages, read its own sync status and download its own account data (5 downloads an hour). It cannot delete data or change settings. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
+- Traffic is HTTPS only, redirects are not followed, and replies are size-limited. The data download is streamed to the file and capped at 128 MB.
 - In the CSV, any field that starts with `=`, `+`, `-`, `@` or a control character gets a leading apostrophe so a spreadsheet cannot run it as a formula.
 - Anyone can send an SMS that looks like M-Pesa, so the server cannot prove a message is genuine. The effect is limited to that user's own numbers.
 
@@ -429,7 +429,7 @@ cd kotlin_app
 ./gradlew :app:assembleRelease
 ```
 
-The signed APK appears at `kotlin_app/app/build/outputs/official/PesaPilot-1.0.0.apk`. Never commit the keystore or `kotlin_app/keystore.properties`.
+The signed APK appears at `kotlin_app/app/build/outputs/official/PesaPilot-1.0.1.apk`. Never commit the keystore or `kotlin_app/keystore.properties`.
 
 ### Testing
 
