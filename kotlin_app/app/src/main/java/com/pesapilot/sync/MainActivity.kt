@@ -31,6 +31,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -114,8 +116,20 @@ class MainActivity : AppCompatActivity() {
         navigation.setPadding(dp(8), dp(6), dp(8), dp(6))
         bottomBar.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)))
         shell.addView(bottomBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        ViewCompat.setOnApplyWindowInsetsListener(shell) { _, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            root.setPadding(
+                dp(18) + systemBars.left,
+                dp(20) + systemBars.top,
+                dp(18) + systemBars.right,
+                dp(20)
+            )
+            bottomBar.setPadding(systemBars.left, 0, systemBars.right, systemBars.bottom)
+            insets
+        }
 
         setContentView(shell)
+        ViewCompat.requestApplyInsets(shell)
     }
 
     override fun onResume() {
