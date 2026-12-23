@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,7 +19,9 @@ import android.provider.Settings
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.ViewGroup
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -38,10 +41,20 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class AppTab(val title: String) {
+        HOME("Home"),
+        ACCOUNT("Account"),
+        SYNC("Sync"),
+        SETTINGS("Settings")
+    }
+
     private val background: ExecutorService = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var root: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var navigation: LinearLayout
     private lateinit var settings: AppSettings
+    private var selectedTab = AppTab.HOME
     private var busy = false
     private var message: String? = null
     private var inboxCount = -1
@@ -75,12 +88,34 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = AppSettings(this)
-        val scroll = ScrollView(this)
+
+        val shell = LinearLayout(this)
+        shell.orientation = LinearLayout.VERTICAL
+        shell.setBackgroundColor(color(R.color.app_background))
+
+        scroll = ScrollView(this)
+        scroll.isFillViewport = true
+        scroll.clipToPadding = false
         root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(24), dp(32), dp(24), dp(32))
+        root.setPadding(dp(18), dp(20), dp(18), dp(20))
+        root.setBackgroundColor(color(R.color.app_background))
         scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(scroll)
+        shell.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bottomBar = LinearLayout(this)
+        bottomBar.orientation = LinearLayout.VERTICAL
+        bottomBar.setBackgroundColor(color(R.color.card))
+        val divider = View(this)
+        divider.setBackgroundColor(color(R.color.card_border))
+        bottomBar.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        navigation = LinearLayout(this)
+        navigation.orientation = LinearLayout.HORIZONTAL
+        navigation.setPadding(dp(8), dp(6), dp(8), dp(6))
+        bottomBar.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)))
+        shell.addView(bottomBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        setContentView(shell)
     }
 
     override fun onResume() {
@@ -363,46 +398,117 @@ class MainActivity : AppCompatActivity() {
         return view
     }
 
-    private fun heading(text: String): TextView {
-        val view = label(text, 20f, null, true)
-        (view.layoutParams as LinearLayout.LayoutParams).topMargin = dp(28)
-        return view
+    private fun section(title: String): LinearLayout {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(16), dp(6), dp(16), dp(16))
+        card.background = GradientDrawable().apply {
+            setColor(color(R.color.card))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), color(R.color.card_border))
+        }
+        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        params.topMargin = dp(14)
+        root.addView(card, params)
+        card.addView(label(title, 18f, null, true))
+        return card
     }
 
     private fun action(text: String, enabled: Boolean = true, onClick: () -> Unit): Button {
         val button = Button(this)
         button.text = text
         button.isEnabled = enabled
+        button.minimumHeight = dp(48)
+        button.backgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.good))
+        button.setTextColor(color(R.color.button_text))
         button.setOnClickListener { onClick() }
         val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        params.topMargin = dp(12)
+        params.topMargin = dp(8)
         button.layoutParams = params
         return button
     }
 
+    private fun destructiveAction(text: String, enabled: Boolean = true, onClick: () -> Unit): Button {
+        return action(text, enabled, onClick).apply {
+            backgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.bad))
+        }
+    }
+
     private fun color(id: Int): Int = ContextCompat.getColor(this, id)
+
+    private fun renderNavigation() {
+        navigation.removeAllViews()
+        for (tab in AppTab.values()) {
+            val selected = selectedTab == tab
+            val item = TextView(this)
+            item.text = tab.title
+            item.gravity = Gravity.CENTER
+            item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            item.setTextColor(color(if (selected) R.color.good else R.color.muted))
+            item.isSelected = selected
+            item.isClickable = true
+            item.isFocusable = true
+            item.contentDescription = tab.title
+            item.background = GradientDrawable().apply {
+                setColor(color(if (selected) R.color.nav_selected else R.color.card))
+                cornerRadius = dp(14).toFloat()
+            }
+            val params = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            params.setMargins(dp(4), 0, dp(4), 0)
+            navigation.addView(item, params)
+            item.setOnClickListener {
+                if (selectedTab != tab) {
+                    selectedTab = tab
+                    scroll.scrollTo(0, 0)
+                    render()
+                }
+            }
+        }
+    }
 
     private fun render() {
         lastSignature = signature()
         root.removeAllViews()
-        root.addView(label("PesaPilot-", 28f, null, true))
+        root.addView(label("PesaPilot-", 26f, color(R.color.good), true))
+        root.addView(label(selectedTab.title, 14f, color(R.color.muted)))
         val note = message
         if (note != null) root.addView(label(note, 15f, color(R.color.good)))
-        showAccount()
-        if (!hasSmsPermission()) {
-            showPermission()
-            return
+        when (selectedTab) {
+            AppTab.HOME -> if (hasSmsPermission()) showExport() else showPermission()
+            AppTab.ACCOUNT -> showAccount()
+            AppTab.SYNC -> {
+                if (!hasSmsPermission()) showPermission()
+                else if (settings.isLinked()) showLinked() else showLink()
+            }
+            AppTab.SETTINGS -> showSettings()
         }
-        showExport()
+        renderNavigation()
+    }
+
+    private fun showSettings() {
+        if (hasSmsPermission()) {
+            val permissions = section("SMS access")
+            permissions.addView(label("Enabled. Only messages from MPESA are used.", 14f, color(R.color.good)))
+            permissions.addView(action("Manage app permissions") {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (e: ActivityNotFoundException) {
+                    message = "Open the phone settings and find PesaPilot- under Apps."
+                    render()
+                }
+            })
+        } else {
+            showPermission()
+        }
+        showAutoSave()
         showKeepRunning()
-        if (settings.isLinked()) showLinked() else showLink()
     }
 
     private fun showAccount() {
-        root.addView(heading("Your PesaPilot- account"))
+        val card = section("Your PesaPilot- account")
         val session = accountSessionToken
         if (session == null) {
-            root.addView(
+            card.addView(
                 label(
                     "Send \"dashboard\" to PesaPilot- on WhatsApp, then copy the private link from the reply and paste it here. " +
                         "The link can only be used once and expires.",
@@ -410,7 +516,7 @@ class MainActivity : AppCompatActivity() {
                     color(R.color.muted)
                 )
             )
-            accountError?.let { root.addView(label(it, 14f, color(R.color.bad))) }
+            accountError?.let { card.addView(label(it, 14f, color(R.color.bad))) }
             val input = EditText(this)
             input.hint = "Paste your private WhatsApp link"
             input.inputType = InputType.TYPE_CLASS_TEXT or
@@ -420,8 +526,8 @@ class MainActivity : AppCompatActivity() {
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             params.topMargin = dp(12)
             input.layoutParams = params
-            root.addView(input)
-            root.addView(action(if (busy) "Please wait..." else "Sign in", !busy) {
+            card.addView(input)
+            card.addView(action(if (busy) "Please wait..." else "Sign in", !busy) {
                 val token = dashboardToken(input.text.toString())
                 if (token == null) {
                     accountError = "Paste the complete private link from the WhatsApp reply."
@@ -434,21 +540,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         when {
-            accountLoading -> root.addView(label("Loading your account summary...", 14f, color(R.color.muted)))
-            accountError != null -> root.addView(label(accountError!!, 14f, color(R.color.bad)))
+            accountLoading -> card.addView(label("Loading your account summary...", 14f, color(R.color.muted)))
+            accountError != null -> card.addView(label(accountError!!, 14f, color(R.color.bad)))
             accountSummary != null -> {
                 val summary = accountSummary!!
-                root.addView(label("Transactions stored: ${summary.transactions}", 16f, null))
+                card.addView(label("Transactions stored: ${summary.transactions}", 22f, color(R.color.good), true))
                 if (summary.transactions > 0) {
-                    root.addView(label("From: ${summary.firstTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
-                    root.addView(label("To: ${summary.lastTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
+                    card.addView(label("From: ${summary.firstTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
+                    card.addView(label("To: ${summary.lastTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
                 }
             }
         }
-        root.addView(action("Refresh account", !busy && !accountLoading) { loadAccountSummary() })
-        root.addView(action("Download my data (JSON)", !busy && !accountLoading) { startDataExport() })
-        root.addView(action("Delete everything", !busy && !accountLoading) { confirmAccountDeletion() })
-        root.addView(action("Sign out", !busy && !accountLoading) {
+        card.addView(action("Refresh account", !busy && !accountLoading) { loadAccountSummary() })
+        card.addView(action("Download my data (JSON)", !busy && !accountLoading) { startDataExport() })
+        card.addView(destructiveAction("Delete everything", !busy && !accountLoading) { confirmAccountDeletion() })
+        card.addView(action("Sign out", !busy && !accountLoading) {
             accountSessionToken = null
             accountSummary = null
             accountError = null
@@ -615,7 +721,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPermission() {
-        root.addView(
+        val card = section("SMS access needed")
+        card.addView(
             label(
                 "PesaPilot- needs permission to read your M-Pesa messages. Only messages from MPESA are used. " +
                     "Every other message stays untouched and is never stored or sent.",
@@ -623,14 +730,14 @@ class MainActivity : AppCompatActivity() {
                 null
             )
         )
-        root.addView(action("Allow SMS access") {
+        card.addView(action("Allow SMS access") {
             ActivityCompat.requestPermissions(
                 this,
                 arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS),
                 1
             )
         })
-        root.addView(
+        card.addView(
             label(
                 "On Android 13 and newer, an app installed from a file may be blocked from SMS access. If the " +
                     "permission cannot be allowed, open App info, tap the three dots and choose Allow restricted settings.",
@@ -638,7 +745,7 @@ class MainActivity : AppCompatActivity() {
                 color(R.color.muted)
             )
         )
-        root.addView(action("Open app settings") {
+        card.addView(action("Open app settings") {
             try {
                 startActivity(
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
@@ -648,21 +755,21 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
         })
-        if (settings.isLinked()) root.addView(unlinkButton())
+        if (settings.isLinked()) card.addView(unlinkButton())
     }
 
     private fun showExport() {
-        root.addView(heading("Your M-Pesa messages"))
+        val card = section("M-Pesa messages on this phone")
         val found = if (inboxCount < 0) "Counting your M-Pesa messages..." else "$inboxCount M-Pesa messages on this phone"
-        root.addView(label(found, 16f, null))
+        card.addView(label(found, 18f, color(R.color.good), true))
         val last = settings.lastExportMs
         if (last > 0L) {
             val when_ = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))
-            root.addView(label("Last export covered messages up to $when_ (${settings.lastExportCount} saved).", 14f, color(R.color.muted)))
+            card.addView(label("Last export covered messages up to $when_ (${settings.lastExportCount} saved).", 14f, color(R.color.muted)))
         }
-        root.addView(action("Export all M-Pesa messages (CSV)", !busy) { startExport(ExportMode.ALL) })
-        root.addView(action("Export only new messages since last export", !busy && last > 0L) { startExport(ExportMode.NEW) })
-        root.addView(
+        card.addView(action("Export all M-Pesa messages (CSV)", !busy) { startExport(ExportMode.ALL) })
+        card.addView(action("Export only new messages since last export", !busy && last > 0L) { startExport(ExportMode.NEW) })
+        card.addView(
             label(
                 "The file stays on your phone until you move it. Copy it into the data/raw folder of PesaPilot- on " +
                     "your computer and the dashboard reads it. Exporting never sends anything to a server.",
@@ -670,14 +777,13 @@ class MainActivity : AppCompatActivity() {
                 color(R.color.muted)
             )
         )
-        showAutoSave()
     }
 
     private fun showAutoSave() {
-        root.addView(heading("Automatic CSV (no tapping)"))
+        val card = section("Automatic CSV export")
         val folder = settings.exportTreeUri
         if (folder == null) {
-            root.addView(
+            card.addView(
                 label(
                     "Pick a folder once and PesaPilot- keeps ${AutoExport.FILE_NAME} up to date inside it after every " +
                         "new M-Pesa message. Point Syncthing, Google Drive or OneDrive at that folder and it lands in " +
@@ -686,22 +792,25 @@ class MainActivity : AppCompatActivity() {
                     color(R.color.muted)
                 )
             )
-            root.addView(action("Choose auto-save folder", !busy) { chooseFolder() })
+            if (!hasSmsPermission()) {
+                card.addView(label("Allow SMS access before enabling automatic exports.", 14f, color(R.color.muted)))
+            }
+            card.addView(action("Choose auto-save folder", !busy && hasSmsPermission()) { chooseFolder() })
             return
         }
         val last = settings.lastAutoExportMs
         val stamp = if (last == 0L) "not yet" else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))
-        root.addView(label("Auto-save is on. Last refreshed: $stamp (${settings.lastAutoExportCount} messages).", 15f, color(R.color.good)))
+        card.addView(label("Auto-save is on. Last refreshed: $stamp (${settings.lastAutoExportCount} messages).", 15f, color(R.color.good)))
         val problem = settings.exportError
-        if (problem != null) root.addView(label(problem, 15f, color(R.color.bad)))
-        root.addView(action("Change folder", !busy) { chooseFolder() })
-        root.addView(action("Turn auto-save off", !busy) { stopAutoSave() })
+        if (problem != null) card.addView(label(problem, 15f, color(R.color.bad)))
+        card.addView(action("Change folder", !busy && hasSmsPermission()) { chooseFolder() })
+        card.addView(action("Turn auto-save off", !busy) { stopAutoSave() })
     }
 
     private fun showKeepRunning() {
-        root.addView(heading("Keep it running"))
+        val card = section("Background activity")
         val allowed = ignoringBatteryLimits()
-        root.addView(
+        card.addView(
             label(
                 if (allowed) "Background running is allowed."
                 else "Your phone may pause PesaPilot- in the background, which delays new messages.",
@@ -709,9 +818,9 @@ class MainActivity : AppCompatActivity() {
                 if (allowed) color(R.color.good) else color(R.color.bad)
             )
         )
-        if (!allowed) root.addView(action("Allow background running") { requestBatteryExemption() })
-        root.addView(action("Auto-start settings") { openAutoStart() })
-        root.addView(
+        if (!allowed) card.addView(action("Allow background running") { requestBatteryExemption() })
+        card.addView(action("Auto-start settings") { openAutoStart() })
+        card.addView(
             label(
                 "Tecno, Infinix, itel, Xiaomi, Oppo, Vivo and Huawei phones also have an Auto-start or " +
                     "Protected apps list: switch PesaPilot- on there. Do not use Force stop, because Android then ignores " +
@@ -761,10 +870,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLink() {
-        root.addView(heading("PesaPilot- on WhatsApp (optional)"))
+        val card = section("Connect to WhatsApp")
         val notice = settings.notice
-        if (notice != null) root.addView(label(notice, 15f, color(R.color.bad)))
-        root.addView(
+        if (notice != null) card.addView(label(notice, 15f, color(R.color.bad)))
+        card.addView(
             label(
                 "You do not need this to export your CSV. Link only if you also want to ask questions about your " +
                     "money on WhatsApp. New messages are then sent automatically.",
@@ -772,7 +881,7 @@ class MainActivity : AppCompatActivity() {
                 color(R.color.muted)
             )
         )
-        root.addView(
+        card.addView(
             label(
                 "1. On WhatsApp, send \"link\" to PesaPilot- and enter your PIN.\n" +
                     "2. Type the code you receive here.",
@@ -781,7 +890,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
         if (BuildConfig.WHATSAPP_NUMBER.isNotEmpty()) {
-            root.addView(action("Open WhatsApp and ask for my code") { openWhatsApp() })
+            card.addView(action("Open WhatsApp and ask for my code") { openWhatsApp() })
         }
         val input = EditText(this)
         input.hint = "XXXX-XXXX-XX"
@@ -793,8 +902,8 @@ class MainActivity : AppCompatActivity() {
         val inputParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         inputParams.topMargin = dp(16)
         input.layoutParams = inputParams
-        root.addView(input)
-        root.addView(action(if (busy) "Please wait..." else "Link this phone", !busy) {
+        card.addView(input)
+        card.addView(action(if (busy) "Please wait..." else "Link this phone", !busy) {
             val code = LinkCode.normalize(input.text.toString())
             if (code == null) {
                 message = "That code does not look right. It has 10 letters and numbers, like ABCD-EFGH-JK."
@@ -854,30 +963,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLinked() {
-        root.addView(heading("PesaPilot- on WhatsApp"))
+        val card = section("Phone sync")
         val store = Store.get(this)
         val counts = store.counts()
         val last = settings.lastSyncMs
-        root.addView(label("Linked as " + settings.deviceName(), 17f, color(R.color.good), true))
-        root.addView(
+        card.addView(label("Linked as " + settings.deviceName(), 18f, color(R.color.good), true))
+        card.addView(
             label(
                 "Last sync: " + (if (last == 0L) "not yet" else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(last))),
                 16f,
                 null
             )
         )
-        root.addView(label("Waiting to send: ${counts.pending}", 16f, null))
-        root.addView(label("Sent to PesaPilot-: ${counts.sent}", 16f, null))
-        root.addView(label("Skipped (not transactions): ${counts.unreadable}", 16f, color(R.color.muted)))
+        card.addView(label("Waiting to send: ${counts.pending}", 15f, null))
+        card.addView(label("Sent to PesaPilot-: ${counts.sent}", 15f, null))
+        card.addView(label("Skipped (not transactions): ${counts.unreadable}", 14f, color(R.color.muted)))
         val problem = settings.lastError
         if (settings.storageFull) {
-            root.addView(label("Your PesaPilot- account has reached its transaction limit, so syncing is paused.", 15f, color(R.color.bad)))
+            card.addView(label("Your PesaPilot- account has reached its transaction limit, so syncing is paused.", 15f, color(R.color.bad)))
         } else if (problem != null) {
-            root.addView(label(problem, 15f, color(R.color.bad)))
+            card.addView(label(problem, 15f, color(R.color.bad)))
         }
-        root.addView(action("Sync now", !busy) { syncNow() })
-        root.addView(action("Download my data (JSON)", !busy) { startDataExport() })
-        root.addView(unlinkButton())
+        card.addView(action("Sync now", !busy) { syncNow() })
+        card.addView(action("Download my data (JSON)", !busy) { startDataExport() })
+        card.addView(unlinkButton())
     }
 
     private fun syncNow() {

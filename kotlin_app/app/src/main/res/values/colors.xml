@@ -5,4 +5,9 @@
     <color name="muted">#5F6B76</color>
     <color name="good">#0B7A4B</color>
     <color name="bad">#B3261E</color>
+    <color name="app_background">#F4F7F4</color>
+    <color name="card">#FFFFFF</color>
+    <color name="card_border">#DCE5DD</color>
+    <color name="nav_selected">#E4F3E9</color>
+    <color name="button_text">#FFFFFF</color>
 </resources>
