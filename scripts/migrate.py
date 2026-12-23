@@ -7,6 +7,7 @@ import hashlib
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -91,15 +92,23 @@ def connect() -> Any:
     if sslrootcert:
         ssl_kwargs["sslrootcert"] = sslrootcert
 
-    conn = psycopg2.connect(
-        connect_timeout=10,
-        host=db_host(),
-        port=env("PP_DB_PORT", env("POSTGRES_PORT", "5432")),
-        dbname=db_name(),
-        user=env("PP_DB_SUPERUSER", "postgres"),
-        password=env("PP_DB_SUPERUSER_PASSWORD", env("POSTGRES_PASSWORD", "")),
-        **ssl_kwargs,
-    )
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            conn = psycopg2.connect(
+                connect_timeout=10,
+                host=db_host(),
+                port=env("PP_DB_PORT", env("POSTGRES_PORT", "5432")),
+                dbname=db_name(),
+                user=env("PP_DB_SUPERUSER", "postgres"),
+                password=env("PP_DB_SUPERUSER_PASSWORD", env("POSTGRES_PASSWORD", "")),
+                **ssl_kwargs,
+            )
+            break
+        except psycopg2.OperationalError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
     conn.autocommit = False
     return conn
 

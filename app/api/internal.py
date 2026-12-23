@@ -46,7 +46,7 @@ from src.crypto import (
     validate_keys,
     verify_pin,
 )
-from src.security import SlidingWindowLimiter, sanitize_for_prompt, sanitize_multiline
+from src.security import SlidingWindowLimiter, load_internal_token, sanitize_for_prompt, sanitize_multiline
 from src.timeutil import NAIROBI
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,7 @@ Reply = Union[List[str], Out]
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_keys()
+    load_internal_token()
     public_base_url()
     database('pp_worker')
     yield

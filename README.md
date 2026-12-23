@@ -203,7 +203,7 @@ If you already have a certbot-managed site, merge the location rules into it ins
 **5. Invite people**
 
 ```bash
-docker compose run --rm migrate admin join-code --uses 1 --days 7 --label "Name"
+docker compose run --rm migrate python scripts/admin.py join-code --uses 1 --days 7 --label "Name"
 ```
 
 **6. Update**
@@ -219,7 +219,7 @@ The schema upgrade is automatic and keeps existing rows: `schema/0001_init.sql` 
 **Everyday commands**
 
 ```bash
-alias pp-admin='docker compose run --rm migrate admin'
+alias pp-admin='docker compose run --rm migrate python scripts/admin.py'
 docker compose ps
 docker compose logs -f core worker bot
 pp-admin users

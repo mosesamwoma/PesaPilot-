@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 from contextlib import asynccontextmanager
@@ -72,6 +73,8 @@ class DeviceBatchRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if not any(host.strip() for host in os.getenv('PP_ALLOWED_HOSTS', '').split(',')):
+        raise RuntimeError('PP_ALLOWED_HOSTS is required for the public API')
     public_base_url()
     hmac_key()
     database('pp_api')
