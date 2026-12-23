@@ -413,7 +413,8 @@ class MainActivity : AppCompatActivity() {
             accountError?.let { root.addView(label(it, 14f, color(R.color.bad))) }
             val input = EditText(this)
             input.hint = "Paste your private WhatsApp link"
-            input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            input.inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             input.setSingleLine(true)
             input.isEnabled = !busy
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -471,7 +472,6 @@ class MainActivity : AppCompatActivity() {
         busy = true
         accountError = null
         render()
-        val appContext = applicationContext
         background.execute {
             val result = try {
                 ApiClient(BuildConfig.SERVER_URL).exchangeAccountLink(token)

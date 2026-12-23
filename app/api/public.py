@@ -91,7 +91,7 @@ def _db(uid: str | None = None):
 
 
 @app.get('/')
-def app_only() -> Dict[str, str]:
+def app_only() -> None:
     raise HTTPException(
         status_code=410,
         detail='Account links are managed in the PesaPilot Android app. Copy the private link into the app.',
