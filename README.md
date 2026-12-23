@@ -330,7 +330,7 @@ If Android takes back access to the folder, the app says so on screen; choose th
 
 ### Manage your account in the app
 
-In the app, send `dashboard` to PesaPilot- on WhatsApp, copy the private one-time link from the reply, and paste it into **Your PesaPilot- account**. The app shows your stored transaction count and date range, lets you download your JSON export, and lets you permanently delete your account after you type `DELETE`. The private link expires and can only be used once. This account page is native in the Android app; the local Streamlit dashboard workflow is unchanged.
+Open the **Account** tab, send `dashboard` to PesaPilot- on WhatsApp, copy the private one-time link from the reply, and paste it into **Your PesaPilot- account**. The app shows your stored transaction count and date range, lets you download your JSON export, and lets you permanently delete your account after you type `DELETE`. The private link expires and can only be used once. The app's **Home**, **Sync** and **Settings** tabs contain local CSV export, phone syncing, and background/export settings. The local Streamlit dashboard workflow is unchanged.
 
 ### Automatic sync to WhatsApp (optional)
 
