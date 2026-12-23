@@ -26,10 +26,28 @@ class ApiClient(
     fun unlink(deviceKey: String): ApiResult =
         request("DELETE", "/v1/device", deviceKey, null)
 
+    fun exchangeAccountLink(token: String): ApiResult =
+        request("POST", "/v1/session/exchange", null, org.json.JSONObject().put("token", token).toString(), false)
+
+    fun accountSummary(sessionToken: String): ApiResult =
+        request("GET", "/v1/me", sessionToken, null)
+
+    fun deleteAccount(sessionToken: String): ApiResult =
+        request("DELETE", "/v1/me", sessionToken, """{"confirm":"DELETE"}""")
+
     @Throws(IOException::class)
     fun downloadExport(deviceKey: String, target: OutputStream, maxBytes: Long = MAX_EXPORT_BYTES): Int {
+        return download("/v1/device/export", deviceKey, target, maxBytes)
+    }
+
+    @Throws(IOException::class)
+    fun downloadAccountExport(sessionToken: String, target: OutputStream, maxBytes: Long = MAX_EXPORT_BYTES): Int {
+        return download("/v1/me/export", sessionToken, target, maxBytes)
+    }
+
+    private fun download(path: String, token: String, target: OutputStream, maxBytes: Long): Int {
         if (!isSecure) return 0
-        val connection = URL(baseUrl + "/v1/device/export").openConnection() as HttpURLConnection
+        val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
             connection.connectTimeout = connectTimeoutMs
@@ -38,7 +56,7 @@ class ApiClient(
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "PesaPilot-/" + BuildConfig.VERSION_NAME)
-            connection.setRequestProperty("Authorization", "Bearer $deviceKey")
+            connection.setRequestProperty("Authorization", "Bearer $token")
             val status = connection.responseCode
             if (status != 200) return status
             val expected = connection.contentLengthLong
@@ -61,7 +79,7 @@ class ApiClient(
         }
     }
 
-    private fun request(method: String, path: String, deviceKey: String?, json: String?): ApiResult {
+    private fun request(method: String, path: String, token: String?, json: String?, auth: Boolean = true): ApiResult {
         if (!isSecure) return ApiResult(0, "")
         val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
@@ -72,8 +90,8 @@ class ApiClient(
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "PesaPilot-/" + BuildConfig.VERSION_NAME)
-            if (deviceKey != null) {
-                connection.setRequestProperty("Authorization", "Bearer $deviceKey")
+            if (auth && token != null) {
+                connection.setRequestProperty("Authorization", "Bearer $token")
             }
             if (json != null) {
                 val payload = json.toByteArray(Charsets.UTF_8)

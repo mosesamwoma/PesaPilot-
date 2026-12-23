@@ -203,7 +203,10 @@ def _issue_dashboard_link(db, uid: str) -> List[str]:
     if outcome != 'ok':
         return ['I could not create a link right now. Please try again.']
     audit(uid, 'link_dashboard', role='pp_worker')
-    return [f'Private dashboard link (valid {LINK_TTL // 60} minutes): {public_base_url()}/#t={token}']
+    return [
+        f'Private account link (valid {LINK_TTL // 60} minutes). Copy it into PesaPilot- on Android: '
+        f'{public_base_url()}/#t={token}'
+    ]
 
 
 def _gate(db, uid: str, row: Dict, command: str) -> Reply:

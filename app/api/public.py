@@ -7,12 +7,10 @@ import os
 import re
 import secrets
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -31,10 +29,6 @@ from src.security import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parents[2]
-WEB_DIST = ROOT / 'web_dist'
-if not (WEB_DIST / 'index.html').is_file() and (ROOT / 'web' / 'dist').is_dir():
-    WEB_DIST = ROOT / 'web' / 'dist'
 DEVICE_BATCH_MESSAGES = 100
 DEVICE_DAILY_MESSAGES = env_int('PP_DEVICE_DAILY_MESSAGES', 20_000, 100, 200_000)
 MAX_IMPORT_MESSAGES = env_int('PP_MAX_TRANSACTIONS_PER_USER', 100_000, 1, 1_000_000)
@@ -89,8 +83,6 @@ app = FastAPI(
 app.add_middleware(BodyLimitMiddleware, default_bytes=1_048_576)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(HostGuardMiddleware)
-if (WEB_DIST / 'static').is_dir():
-    app.mount('/static', StaticFiles(directory=WEB_DIST / 'static'), name='static')
 
 
 def _db(uid: str | None = None):
@@ -99,15 +91,10 @@ def _db(uid: str | None = None):
 
 
 @app.get('/')
-def dashboard_shell() -> Response:
-    index = WEB_DIST / 'index.html'
-    if index.is_file():
-        return FileResponse(index, media_type='text/html')
-    return HTMLResponse(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<title>PesaPilot-</title></head><body><main>'
-        '<h1>PesaPilot-</h1><p>Dashboard assets are not installed.</p>'
-        '</main></body></html>'
+def app_only() -> Dict[str, str]:
+    raise HTTPException(
+        status_code=410,
+        detail='Account links are managed in the PesaPilot Android app. Copy the private link into the app.',
     )
 
 

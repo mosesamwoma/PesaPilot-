@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.ViewGroup
 import android.widget.Button
@@ -45,6 +46,10 @@ class MainActivity : AppCompatActivity() {
     private var message: String? = null
     private var inboxCount = -1
     private var pendingMode = ExportMode.ALL
+    private var accountSessionToken: String? = null
+    private var accountSummary: AccountSummary? = null
+    private var accountLoading = false
+    private var accountError: String? = null
 
     private var lastSignature = ""
 
@@ -81,6 +86,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         render()
+        if (accountSessionToken != null && accountSummary == null && !accountLoading) loadAccountSummary()
         catchUp()
         refreshInboxCount()
         handler.postDelayed(refresh, 3000)
@@ -278,12 +284,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadServerData(appContext: Context, target: Uri): String {
-        val key = AppSettings(appContext).deviceKey() ?: return "This phone is not linked."
+        val session = accountSessionToken
+        val key = AppSettings(appContext).deviceKey()
+        if (session == null && key == null) return "Sign in or link this phone to download your data."
         var status = -1
         try {
             val stream = appContext.contentResolver.openOutputStream(target, "wt")
                 ?: return "The file could not be saved. Pick another place, such as Downloads, and try again."
-            stream.use { status = ApiClient(BuildConfig.SERVER_URL, 15000, 120000).downloadExport(key, it) }
+            stream.use {
+                val api = ApiClient(BuildConfig.SERVER_URL, 15000, 120000)
+                status = when {
+                    session != null -> api.downloadAccountExport(session, it)
+                    key != null -> api.downloadExport(key, it)
+                    else -> return "Sign in or link this phone to download your data."
+                }
+            }
         } catch (e: Exception) {
             status = -1
         }
@@ -295,7 +310,11 @@ class MainActivity : AppCompatActivity() {
         }
         return when (status) {
             200 -> "Saved. The file holds your transactions, budgets and settings from PesaPilot-."
-            401 -> "This phone is no longer linked. Link it again to download your data."
+            401 -> if (session != null) {
+                "Your private account link has expired. Sign out and sign in again to download your data."
+            } else {
+                "This phone is no longer linked. Link it again to download your data."
+            }
             429 -> "You have downloaded your data a few times already. Try again in an hour."
             0, -1 -> "Could not download your data. Check your internet connection and try again."
             else -> "Could not download your data. Try again in a moment."
@@ -369,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("PesaPilot-", 28f, null, true))
         val note = message
         if (note != null) root.addView(label(note, 15f, color(R.color.good)))
+        showAccount()
         if (!hasSmsPermission()) {
             showPermission()
             return
@@ -376,6 +396,222 @@ class MainActivity : AppCompatActivity() {
         showExport()
         showKeepRunning()
         if (settings.isLinked()) showLinked() else showLink()
+    }
+
+    private fun showAccount() {
+        root.addView(heading("Your PesaPilot- account"))
+        val session = accountSessionToken
+        if (session == null) {
+            root.addView(
+                label(
+                    "Send \"dashboard\" to PesaPilot- on WhatsApp, then copy the private link from the reply and paste it here. " +
+                        "The link can only be used once and expires.",
+                    14f,
+                    color(R.color.muted)
+                )
+            )
+            accountError?.let { root.addView(label(it, 14f, color(R.color.bad))) }
+            val input = EditText(this)
+            input.hint = "Paste your private WhatsApp link"
+            input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            input.setSingleLine(true)
+            input.isEnabled = !busy
+            val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            params.topMargin = dp(12)
+            input.layoutParams = params
+            root.addView(input)
+            root.addView(action(if (busy) "Please wait..." else "Sign in", !busy) {
+                val token = dashboardToken(input.text.toString())
+                if (token == null) {
+                    accountError = "Paste the complete private link from the WhatsApp reply."
+                    render()
+                } else {
+                    signInToAccount(token)
+                }
+            })
+            return
+        }
+
+        when {
+            accountLoading -> root.addView(label("Loading your account summary...", 14f, color(R.color.muted)))
+            accountError != null -> root.addView(label(accountError!!, 14f, color(R.color.bad)))
+            accountSummary != null -> {
+                val summary = accountSummary!!
+                root.addView(label("Transactions stored: ${summary.transactions}", 16f, null))
+                if (summary.transactions > 0) {
+                    root.addView(label("From: ${summary.firstTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
+                    root.addView(label("To: ${summary.lastTransaction?.take(10) ?: "Unavailable"}", 14f, color(R.color.muted)))
+                }
+            }
+        }
+        root.addView(action("Refresh account", !busy && !accountLoading) { loadAccountSummary() })
+        root.addView(action("Download my data (JSON)", !busy && !accountLoading) { startDataExport() })
+        root.addView(action("Delete everything", !busy && !accountLoading) { confirmAccountDeletion() })
+        root.addView(action("Sign out", !busy && !accountLoading) {
+            accountSessionToken = null
+            accountSummary = null
+            accountError = null
+            render()
+        })
+    }
+
+    private fun dashboardToken(value: String): String? {
+        val trimmed = value.trim()
+        val candidate = if (trimmed.contains("#")) {
+            val fragment = Uri.parse(trimmed).fragment ?: return null
+            if (!fragment.startsWith("t=")) return null
+            fragment.removePrefix("t=")
+        } else {
+            trimmed
+        }
+        return candidate.takeIf { Regex("[A-Za-z0-9_-]{20,200}").matches(it) }
+    }
+
+    private fun signInToAccount(token: String) {
+        busy = true
+        accountError = null
+        render()
+        val appContext = applicationContext
+        background.execute {
+            val result = try {
+                ApiClient(BuildConfig.SERVER_URL).exchangeAccountLink(token)
+            } catch (e: Exception) {
+                null
+            }
+            val session = if (result?.code == 200) ResponseParse.sessionToken(result.body) else null
+            runOnUiThread {
+                busy = false
+                when {
+                    session != null -> {
+                        accountSessionToken = session
+                        accountSummary = null
+                        accountError = null
+                        render()
+                        loadAccountSummary()
+                    }
+                    result == null || result.code == 0 ->
+                        accountError = "Could not reach the server. Check your connection and try again."
+                    result.code == 401 ->
+                        accountError = "That link is invalid, already used, or expired. Send \"dashboard\" on WhatsApp for a new one."
+                    result.code == 429 ->
+                        accountError = "Too many sign-in attempts. Wait a few minutes and try again."
+                    else ->
+                        accountError = "Could not sign in (server response ${result.code}). Try again."
+                }
+                render()
+            }
+        }
+    }
+
+    private fun loadAccountSummary() {
+        val session = accountSessionToken ?: return
+        if (accountLoading) return
+        accountLoading = true
+        accountError = null
+        render()
+        background.execute {
+            val result = try {
+                ApiClient(BuildConfig.SERVER_URL).accountSummary(session)
+            } catch (e: Exception) {
+                null
+            }
+            val summary = if (result?.code == 200) ResponseParse.accountSummary(result.body) else null
+            runOnUiThread {
+                accountLoading = false
+                if (accountSessionToken != session) return@runOnUiThread
+                when {
+                    summary != null -> accountSummary = summary
+                    result == null || result.code == 0 ->
+                        accountError = "Could not load your account summary. Check your connection and refresh."
+                    result.code == 401 -> {
+                        accountSessionToken = null
+                        accountSummary = null
+                        accountError = "Your private account link expired. Send \"dashboard\" on WhatsApp and sign in again."
+                    }
+                    else -> accountError = "Could not load your account summary (server response ${result.code})."
+                }
+                render()
+            }
+        }
+    }
+
+    private fun confirmAccountDeletion() {
+        val input = EditText(this)
+        input.hint = "Type DELETE to confirm"
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        input.setSingleLine(true)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Delete your PesaPilot- account?")
+            .setMessage("This permanently deletes your account, transactions, budgets and linked phones.")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete everything", null)
+            .create()
+        dialog.setOnShowListener {
+            val delete = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            delete.isEnabled = false
+            input.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    delete.isEnabled = s.toString() == "DELETE"
+                }
+                override fun afterTextChanged(s: android.text.Editable?) = Unit
+            })
+            delete.setOnClickListener {
+                if (input.text.toString() == "DELETE") {
+                    dialog.dismiss()
+                    deleteAccount()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun deleteAccount() {
+        val session = accountSessionToken ?: return
+        busy = true
+        message = "Deleting your account..."
+        render()
+        val appContext = applicationContext
+        background.execute {
+            val result = try {
+                ApiClient(BuildConfig.SERVER_URL).deleteAccount(session)
+            } catch (e: Exception) {
+                null
+            }
+            val deleted = result?.code == 200 && ResponseParse.accountDeleted(result.body)
+            runOnUiThread {
+                busy = false
+                if (accountSessionToken != session) return@runOnUiThread
+                if (deleted) {
+                    accountSessionToken = null
+                    accountSummary = null
+                    accountError = null
+                    settings.clearLink()
+                    Store.get(appContext).clear()
+                    Scheduler.cancelAll(appContext)
+                    Scheduler.ensure(appContext)
+                    message = "Your account and server data have been deleted."
+                } else {
+                    message = null
+                    if (result?.code == 401) {
+                        accountSessionToken = null
+                        accountSummary = null
+                    }
+                    accountError = when {
+                        result == null || result.code == 0 ->
+                            "Could not confirm account deletion. Request a fresh account link to check the account status."
+                        result.code == 401 ->
+                            "Your private account link expired. Sign in again and retry."
+                        result.code == 400 ->
+                            "The server could not confirm the deletion. Try again."
+                        else ->
+                            "Could not delete your account (server response ${result.code}). Try again."
+                    }
+                }
+                render()
+            }
+        }
     }
 
     private fun showPermission() {

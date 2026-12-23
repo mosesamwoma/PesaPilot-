@@ -36,7 +36,6 @@ htmlcov/
 # Node.js
 node_modules/
 dist/
-web_dist/
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
