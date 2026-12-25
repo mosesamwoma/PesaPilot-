@@ -1,12 +1,13 @@
 import re
 from datetime import date
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from src.parse_sms import MpesaParser
 
 MIN_QUESTION_LENGTH = 2
 MAX_QUESTION_LENGTH = 500
 MAX_PERIOD_DAYS = 1000
+BUDGET_CATEGORIES = tuple(c for c in MpesaParser.CATEGORIES if c not in ('fuliza', 'refunds'))
 
 _DESTRUCTIVE_SQL_RE = re.compile(
     r'\b(?:drop|truncate|alter|create|grant|revoke)\s+(?:table|database|schema|index|view|function|user|role)\b'
@@ -84,6 +85,9 @@ RUNWAY_KEYWORDS = [
 ]
 
 SUMMARY_COMMAND_RE = re.compile(r'\bsummary\b')
+BARE_PERIOD_RE = re.compile(
+    r'^\s*(?:(?:the\s+)?(?:last|past)\s+)?(?:\d{1,4}\s*-?\s*(?:days?|weeks?|months?)|all[\s-]?time)\s*[?.!]*\s*$'
+)
 DAILY_COMMAND_RE = re.compile(
     r"^\s*(?:(?:my|the|give me|show me)\s+)*(?:daily|today(?:'s)?)(?:\s+(?:summary|overview|report|spending))?\s*\??\s*$"
 )
@@ -227,7 +231,7 @@ def help_text(dashboard: bool = False) -> str:
             "\n**YOUR PHONE AND ACCOUNT**:\n"
             "  • The PesaPilot- app sends new M-Pesa messages by itself, nothing to paste or upload\n"
             "  • \"Dashboard\" → private account link to paste into the PesaPilot- app\n"
-            "  • \"Daily on/off\" (10 PM) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
+            "  • \"Daily on/off\" (every evening) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaPilot- app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
         ),
@@ -270,12 +274,15 @@ def is_set_budget_command(question_lower: str) -> bool:
     )
 
 
-def normalize_category(text: str) -> Optional[str]:
+def normalize_category(text: str, custom: Iterable[str] = ()) -> Optional[str]:
     cleaned = re.sub(r'\s+', ' ', (text or '').strip().lower())
     if not cleaned:
         return None
     if cleaned in MpesaParser.CATEGORIES:
         return cleaned
+    joined = cleaned.replace(' ', '')
+    if joined in set(custom):
+        return joined
     for category, words in CATEGORY_SYNONYMS.items():
         if cleaned in words:
             return category
@@ -285,15 +292,17 @@ def normalize_category(text: str) -> Optional[str]:
     return None
 
 
-def parse_set_budget(question: str) -> Tuple[Optional[Dict], Optional[str]]:
+def parse_set_budget(question: str, custom: Iterable[str] = ()) -> Tuple[Optional[Dict], Optional[str]]:
     match = SET_BUDGET_PATTERN.search(question)
     if not match:
         return None, 'Couldn\'t read that. Try: "set budget food 5000" or "set budget transport 3000 weekly"'
     raw_category = (match.group('category') or match.group('category2') or '').strip()
-    category = normalize_category(raw_category)
+    custom = tuple(custom)
+    category = normalize_category(raw_category, custom)
     if category is None:
-        names = ', '.join(MpesaParser.CATEGORIES)
-        return None, f'I don\'t know the category "{raw_category}". Pick one of: {names}.'
+        names = ', '.join(dict.fromkeys(BUDGET_CATEGORIES + custom))
+        return None, (f'I don\'t know the category "{raw_category}". Pick one of: {names}. '
+                      f'To make your own, move someone into it first, like "categorize Kamau as church".')
     amount = float((match.group('amount') or match.group('amount2')).replace(',', ''))
     if amount <= 0:
         return None, 'The budget limit must be greater than 0.'
@@ -495,6 +504,8 @@ def detect_intent(question: str) -> Tuple[str, Optional[str]]:
     if matches_any_keyword(q, CHART_TRIGGER_WORDS):
         return 'chart', None
     if SUMMARY_COMMAND_RE.search(q) and len(q.split()) <= 6:
+        return 'summary', None
+    if BARE_PERIOD_RE.match(q):
         return 'summary', None
     return 'ask', None
 

@@ -82,32 +82,42 @@ def build_frame(rows: Iterable[Dict]) -> pd.DataFrame:
 
 def _split_balance_checks(df: pd.DataFrame) -> pd.DataFrame:
     """Balance enquiries are snapshots, not payments. They are removed from the frame so they never
-    count as transactions, but the newest one is remembered so the latest balance stays accurate.
+    count as transactions, but they are remembered so the balance at any date stays accurate.
     A balance enquiry that was charged a fee stays, so the cost is not lost."""
     checks = df['type'] == 'balance'
     if not checks.any():
         return df
     snapshots = df[checks & df['balance'].notna()].sort_values('timestamp', kind='stable')
-    latest = None
-    if not snapshots.empty:
-        last = snapshots.iloc[-1]
-        latest = (pd.Timestamp(last['timestamp']), float(last['balance']))
+    history = tuple(
+        (pd.Timestamp(when).isoformat(), float(balance))
+        for when, balance in zip(snapshots['timestamp'], snapshots['balance'])
+    )
     out = df[~(checks & (df['transaction_cost'] <= 0))].reset_index(drop=True)
-    out.attrs['balance_check'] = latest
+    out.attrs['balance_checks'] = history
     return out
 
 
-def newest_balance(df: pd.DataFrame):
+def newest_balance(df: pd.DataFrame, start=None, end=None):
     """(timestamp, balance) of the most recent balance known, from a payment or a balance enquiry."""
+    low = pd.Timestamp(start) if start is not None else None
+    high = pd.Timestamp(end) if end is not None else None
     best = None
     if df is not None and not df.empty and 'balance' in df.columns:
         known = df.dropna(subset=['balance'])
+        if low is not None:
+            known = known[known['timestamp'] >= low]
+        if high is not None:
+            known = known[known['timestamp'] < high]
         if not known.empty:
             last = known.sort_values('timestamp', kind='stable').iloc[-1]
             best = (pd.Timestamp(last['timestamp']), float(last['balance']))
-    check = getattr(df, 'attrs', {}).get('balance_check') if df is not None else None
-    if check is not None and (best is None or check[0] >= best[0]):
-        best = check
+    history = getattr(df, 'attrs', {}).get('balance_checks', ()) if df is not None else ()
+    for stamp, balance in reversed(history):
+        when = pd.Timestamp(stamp)
+        if (low is None or when >= low) and (high is None or when < high):
+            if best is None or when >= best[0]:
+                best = (when, balance)
+            break
     return best
 
 

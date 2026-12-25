@@ -675,8 +675,8 @@ BEGIN
     DELETE FROM sessions WHERE expires_at < now();
     DELETE FROM inbound_dedupe WHERE seen_at < now() - interval '2 days';
     DELETE FROM audit_log WHERE at < now() - interval '90 days';
-    DELETE FROM outbox WHERE status = 'sent' AND sent_at < now() - interval '7 days';
-    DELETE FROM outbox WHERE status = 'failed' AND created_at < now() - interval '30 days';
+    DELETE FROM outbox WHERE status = 'sent' AND sent_at < now() - interval '40 days';
+    DELETE FROM outbox WHERE status = 'failed' AND created_at < now() - interval '40 days';
     DELETE FROM join_codes WHERE expires_at < now() - interval '1 day';
     DELETE FROM device_codes WHERE expires_at < now() - interval '1 day';
     DELETE FROM device_batches WHERE status IN ('done', 'failed') AND created_at < now() - interval '7 days';

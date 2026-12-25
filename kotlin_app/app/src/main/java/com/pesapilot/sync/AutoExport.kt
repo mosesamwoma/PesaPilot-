@@ -4,9 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 
-
-
-
 object AutoExport {
     const val FILE_NAME = "pesasync-mpesa-latest.csv"
 
@@ -20,8 +17,13 @@ object AutoExport {
         }
         return try {
             val fingerprint = CsvExport.fingerprint(context)
-            if (fingerprint == settings.exportFingerprint) return true
-            val target = findOrCreate(context, Uri.parse(tree))
+            val folder = Uri.parse(tree)
+            val existing = find(context, folder)
+            if (existing != null && fingerprint == settings.exportFingerprint) {
+                settings.exportError = null
+                return true
+            }
+            val target = existing ?: create(context, folder)
             if (target == null) {
                 settings.exportError = "The auto-save folder is no longer available. Choose it again."
                 return false
@@ -41,7 +43,7 @@ object AutoExport {
         }
     }
 
-    private fun findOrCreate(context: Context, tree: Uri): Uri? {
+    private fun find(context: Context, tree: Uri): Uri? {
         val resolver = context.contentResolver
         val treeId = DocumentsContract.getTreeDocumentId(tree)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeId)
@@ -61,7 +63,11 @@ object AutoExport {
                 }
             }
         }
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, treeId)
-        return DocumentsContract.createDocument(resolver, parent, "text/csv", FILE_NAME)
+        return null
+    }
+
+    private fun create(context: Context, tree: Uri): Uri? {
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        return DocumentsContract.createDocument(context.contentResolver, parent, "text/csv", FILE_NAME)
     }
 }

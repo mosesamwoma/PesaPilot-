@@ -92,6 +92,7 @@ object SyncEngine {
                 }
                 store.setState(accepted, 1)
                 store.setState(unreadable, 2)
+                settings.storageFull = false
                 settings.lastSyncMs = System.currentTimeMillis()
                 settings.lastError = null
                 return null

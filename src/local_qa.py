@@ -50,19 +50,19 @@ _STOP = {
     'recipient', 'recipients', 'merchant', 'merchants', 'person', 'people', 'balance', 'left', 'fee', 'fees',
     'charge', 'charges', 'cost', 'costs', 'list', 'history', 'details', 'detail', 'summary', 'most', 'least',
     'name', 'names', 'there', 'their', 'them', 'then', 'now', 'just', 'also', 'ok', 'okay', 'hey', 'hi', 'hello',
-    'make', 'made', 'made', 'make', 'out', 'into', 'across', 'per', 'each', 'every', 'only', 'again', 'still',
+    'make', 'made', 'out', 'into', 'across', 'per', 'each', 'every', 'only', 'again', 'still',
     'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'january', 'february', 'march',
     'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december', 'jan', 'feb', 'mar',
     'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'monday', 'tuesday', 'wednesday', 'thursday',
-    'friday', 'saturday', 'sunday', 'would', 'could', 'should', 'will', 'shall', 'been', 'being', 'were', 'doing',
-    'did', 'again', 'ever', 'long', 'much', 'less', 'more', 'good', 'bad', 'know', 'want', 'wanna', 'need', 'net',
-    'whats', 'check', 'see', 'find', 'wish', 'like', 'lose', 'lost', 'vs', 'versus',
+    'friday', 'saturday', 'sunday', 'would', 'could', 'should', 'will', 'shall', 'been', 'being', 'doing',
+    'long', 'less', 'more', 'good', 'bad', 'know', 'want', 'wanna', 'need', 'net',
+    'check', 'see', 'find', 'wish', 'like', 'lose', 'lost',
 }
 
 _FILLER = {
     'should', 'would', 'could', 'aim', 'compared', 'compare', 'think', 'advice', 'advise', 'tips', 'tip', 'help', 'improve',
     'reduce', 'cut', 'save', 'saving', 'good', 'bad', 'healthy', 'okay', 'fine', 'normal', 'enough', 'too', 'very', 'really',
-    'think', 'recommend', 'suggest', 'worried', 'worry', 'afford', 'sustainable', 'realistic', 'typical', 'someone', 'anyone',
+    'recommend', 'suggest', 'worried', 'worry', 'afford', 'sustainable', 'realistic', 'typical', 'someone', 'anyone',
     'student', 'students', 'nairobi', 'kenya', 'kenyan', 'person', 'people', 'family', 'budget', 'plan', 'goal', 'goals',
     'about', 'regarding', 'whether', 'if', 'or', 'but', 'because', 'why', 'is', 'am', 'be', 'are', 'my', 'our', 'your',
     'their', 'this', 'that', 'these', 'those', 'with', 'without', 'than', 'then', 'there', 'here', 'what', 'which',
@@ -98,7 +98,8 @@ _EXPLICIT_FEE_RE = re.compile(
     r"\bwithout\s+(?:a\s+|any\s+)?(?:fees?|charges?|costs?)\b|\bnot\s+charged\b"
 )
 from src.parse_sms import MpesaParser as _P
-BRAND_WORDS = set(_P._SUBSTRING_KEYWORDS)
+_NAMED_BRANDS = {'netflix', 'showmax', 'sportpesa', 'betika', 'kplc', 'uber', 'bolt', 'nhif'}
+BRAND_WORDS = set(_P._SUBSTRING_KEYWORDS) | _NAMED_BRANDS
 _FULIZA_RE = re.compile(r"\bfuliza\b|\boverdraft\b|\boverdrawn\b|\bover\s*draw")
 _SAVINGS_RE = re.compile(r"\bm-?shwari\b|\bmshwari\b|\b(?:to|from|into)\s+(?:my\s+)?savings\b|\bsavings\s+account\b")
 _SUGGEST_RE = re.compile(
@@ -542,7 +543,7 @@ def _compare(frame: pd.DataFrame, q: str, direction: Optional[str], today: date)
     if b > 0:
         change = (a - b) / b * 100
         word = 'more' if change > 0 else 'less'
-        lines.append(f'That is {abs(change):.0f}% {word} than {prev_label}.')
+        lines.append(f'That is {abs(change):.0f}% {word} than {prev_label}.' if a != b else f'That is the same as {prev_label}.')
     if a == 0 and b == 0:
         return QAResult(_empty_note(frame, 'activity', f'{cur_label} or {prev_label}'), 'compare')
     return QAResult('\n'.join(lines), 'compare')
@@ -583,6 +584,11 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         alt, alt_term = _match_recipients(q_nocount, frame, None)
         if alt and alt_term and set(alt_term.split()) <= BRAND_WORDS and len(alt) <= 8:
             recipients, recipient_term, category = alt, alt_term, None
+    if category and not recipients:
+        brand = next((t for t in tokens if t in _NAMED_BRANDS and t in CATEGORY_SYNONYMS.get(category, [])), None)
+        if brand:
+            return QAResult(f'I found no payments to {brand.title()} in your history. '
+                            f'Ask "how much did I spend on {category}" for the whole category.', 'not_found')
     amount_match = _AMOUNT_RE.search(q)
     min_amount = max_amount = None
     if amount_match:
@@ -737,7 +743,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         return QAResult(f'Most of your transactions happen around {hour:02d}:00 to {hour:02d}:59 ({int(hours.max())} of {len(base)}).', 'hour')
 
     school_fees = category == 'education' and bool(re.search(r'school|tuition', q))
-    explicit_fees = bool(_EXPLICIT_FEE_RE.search(q_intent))
+    explicit_fees = bool(_EXPLICIT_FEE_RE.search(q_intent)) or (withdraw_only and bool(re.search(r'\bcost', q_intent)))
     if explicit_fees and not recipients and not wants_last_early and not school_fees:
         window = period or Period(None, None, 'all time')
         base = scoped(_apply_period(frame, window))
@@ -884,7 +890,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         verb = 'receive' if kind == 'in' else 'spend'
         unit_days, unit = (7, 'week') if re.search(r'\bweek', q) else ((30, 'month') if re.search(r'\bmonth', q) and not re.search(r'\bthis month|last month', q) else (1, 'day'))
         per_unit = total / days * unit_days
-        lead = _when(label).capitalize()
+        lead = _when(label)
+        lead = lead[:1].upper() + lead[1:]
         return QAResult(
             f'{lead} you {verb} on average {_kes(per_unit)} per {unit} and {_kes(total / len(base))} per transaction '
             f'({_tx(len(base))}, {_kes(total)} in total).',

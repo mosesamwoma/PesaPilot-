@@ -10,6 +10,7 @@ import pandas as pd
 from src.chat_common import normalize_category
 from src.database import PostgresDB
 from src.groq_client import GroqClient
+from src.parse_sms import MpesaParser
 from src.security import sanitize_for_prompt
 from src.sql_guard import is_safe_select_sql
 from src import forecasting
@@ -143,6 +144,13 @@ class MpesaAnalyzer:
         self._cache_set(key, frame)
         return frame
 
+    def custom_categories(self) -> List[str]:
+        frame = self.get_frame()
+        names = set(self.db.get_category_rules().values())
+        if frame is not None and not frame.empty:
+            names |= set(frame['merchant_category'].dropna().astype(str))
+        return sorted(names - set(MpesaParser.CATEGORIES))
+
     def get_health(self) -> Dict:
         return insight_engine.financial_health(self.get_frame())
 
@@ -239,7 +247,7 @@ class MpesaAnalyzer:
                 latest = frame.sort_values('timestamp', ascending=False).head(5)
                 latest_lines = []
                 for _, tx in latest.iterrows():
-                    sign = '+' if bool(tx['is_income']) else '-'
+                    sign = '+' if tx['type'] in ('credit', 'refund', 'savings_in', 'fuliza') else '-'
                     latest_lines.append(
                         f"{pd.Timestamp(tx['timestamp']):%d %b %H:%M} {sign}KES {float(tx['amount']):,.0f} "
                         f"{sanitize_for_prompt(tx['recipient'] or 'Unknown', 40)}"
@@ -430,7 +438,7 @@ class MpesaAnalyzer:
 
     def set_budget(self, category: str, limit_amount: float, period: str = 'monthly',
                     alert_threshold_pct: int = 80) -> Dict:
-        normalized = normalize_category(category)
+        normalized = normalize_category(category, self.custom_categories())
         if normalized is None:
             return {'success': False, 'error': f"Unknown category '{category}'"}
         period = (period or 'monthly').strip().lower()

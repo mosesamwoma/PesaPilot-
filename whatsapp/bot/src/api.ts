@@ -33,7 +33,7 @@ export class ApiRequestError extends Error {
 
 export class HttpCoreApi implements CoreApi {
   constructor(private readonly baseUrl: string, private readonly token: string,
-              private readonly timeoutMs = 20_000) {}
+              private readonly timeoutMs = 90_000) {}
 
   private async post<T>(path: string, body: unknown): Promise<T> {
     const response = await fetch(this.baseUrl + path, {

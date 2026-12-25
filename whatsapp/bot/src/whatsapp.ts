@@ -89,9 +89,10 @@ export function splitLinkMessages(text: string): string[] {
   const urls = [...text.matchAll(URL_RE)].map((match) => match[0].replace(/[)\].,;!?]+$/, ''));
   if (urls.length === 0) return [text];
   const withoutUrls = text
-    .replace(URL_RE, '')
+    .replace(URL_RE, (url) => (/[)\].,;!?]+$/.exec(url)?.[0] ?? '').replace(/[^)\]]/g, ''))
     .replace(/\(\s*\)/g, '')
     .replace(/[^\S\n]+/g, ' ')
+    .replace(/ (?=[)\]])/g, '')
     .replace(/[ \t]+$/gm, '')
     .trim();
   return withoutUrls.length > 0 ? [withoutUrls, ...urls] : urls;

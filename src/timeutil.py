@@ -16,7 +16,8 @@ def today_nairobi() -> date:
 def since_nairobi(days: Optional[int]) -> Optional[datetime]:
     if days is None:
         return None
-    return now_nairobi() - timedelta(days=days)
+    midnight = now_nairobi().replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight - timedelta(days=max(int(days), 1) - 1)
 
 
 def from_epoch_ms(value) -> Optional[datetime]:

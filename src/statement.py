@@ -38,12 +38,13 @@ def totals(part: pd.DataFrame) -> Dict[str, float]:
     return {
         'received': float(income['amount'].sum()),
         'spent': float(spend['amount'].sum()),
-        'fees': float(part['transaction_cost'].sum()),
+        'fees': float(spend['transaction_cost'].sum()),
         'net': float(income['amount'].sum() - spend['amount'].sum()),
         'transactions': int(len(spend) + len(income)),
         'free': int((spend['transaction_cost'] <= 0).sum()),
         'charged': int((spend['transaction_cost'] > 0).sum()),
         'fuliza_borrowed': float(by_type.get('fuliza', 0.0)),
+        'fuliza_fees': float(part.loc[part['type'] == 'fuliza', 'transaction_cost'].sum()),
         'fuliza_repaid': float(by_type.get('fuliza_repay', 0.0)),
         'savings_in': float(by_type.get('savings_out', 0.0)),
         'savings_out': float(by_type.get('savings_in', 0.0)),
@@ -57,7 +58,8 @@ def tables(frame: pd.DataFrame, month: pd.Timestamp) -> Dict[str, pd.DataFrame]:
     summary = pd.DataFrame([
         ('Money received', t['received']), ('Money spent', t['spent']), ('Net (received - spent)', t['net']),
         ('Transaction fees', t['fees']), ('Free transactions', t['free']), ('Charged transactions', t['charged']),
-        ('Fuliza borrowed', t['fuliza_borrowed']), ('Fuliza repaid', t['fuliza_repaid']),
+        ('Fuliza borrowed', t['fuliza_borrowed']), ('Fuliza access fees', t['fuliza_fees']),
+        ('Fuliza repaid', t['fuliza_repaid']),
         ('Moved into M-Shwari', t['savings_in']), ('Moved out of M-Shwari', t['savings_out']),
         ('Reversals credited back', t['refunds']),
     ], columns=['Item', 'Value'])

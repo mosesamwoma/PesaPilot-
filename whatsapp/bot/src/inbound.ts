@@ -68,10 +68,10 @@ export class InboundHandler {
     }
     for (const reply of replies) {
       try {
-        await this.transport.typing(jid, true);
+        await this.typing(jid, true);
         await this.wait(jitter(400, 1400, this.random));
         await this.transport.sendText(jid, reply);
-        await this.transport.typing(jid, false);
+        await this.typing(jid, false);
       } catch (error) {
         this.log(`reply failed: ${(error as Error).message}`);
         return;
@@ -79,14 +79,22 @@ export class InboundHandler {
     }
     for (const image of images) {
       try {
-        await this.transport.typing(jid, true);
+        await this.typing(jid, true);
         await this.wait(jitter(400, 1200, this.random));
         await this.transport.sendImage(jid, image.png, image.caption);
-        await this.transport.typing(jid, false);
+        await this.typing(jid, false);
       } catch (error) {
         this.log(`image reply failed: ${(error as Error).message}`);
         return;
       }
+    }
+  }
+
+  private async typing(jid: string, on: boolean): Promise<void> {
+    try {
+      await this.transport.typing(jid, on);
+    } catch {
+      this.log('typing indicator failed');
     }
   }
 

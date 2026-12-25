@@ -14,6 +14,7 @@ import pandas as pd
 from app.api.deps import analyzer_for, clip as _clip
 from app.config import database, env_int
 from src.chat_common import daily_summary_text, period_summary_text
+from src.frames import newest_balance
 from src.security import install_log_redaction
 from src.timeutil import last_full_month, last_full_week, now_nairobi
 
@@ -91,11 +92,9 @@ def _empty_day_text(analyzer) -> str:
     if frame is None or frame.empty:
         return ''
     lines = [f'Daily summary, {now_nairobi().strftime("%a %d %b")}', 'No new transactions were recorded today.']
-    with_balance = frame.dropna(subset=['balance'])
-    if not with_balance.empty:
-        last = with_balance.sort_values('timestamp').iloc[-1]
-        stamp = last['timestamp'].strftime('%d %b, %H:%M')
-        lines.append(f'Latest balance: KES {float(last["balance"]):,.2f} (as of {stamp}).')
+    newest = newest_balance(frame)
+    if newest:
+        lines.append(f'Latest balance: KES {newest[1]:,.2f} (as of {newest[0].strftime("%d %b, %H:%M")}).')
     lines.append(
         'If you expected some, open the PesaPilot- app once so it can catch up. '
         'Send "daily off" to stop these.'
@@ -114,7 +113,7 @@ def fanout_daily() -> int:
             analyzer = analyzer_for(uid, 'pp_worker')
             summary = analyzer.db.get_today_summary()
             if summary and int(summary.get('total_transactions') or 0) > 0:
-                body = daily_summary_text(summary, manual_sms_hint=False)
+                body = daily_summary_text(summary)
             else:
                 body = _empty_day_text(analyzer)
             body = _clip(body)
@@ -170,6 +169,7 @@ def main() -> None:
     logger.info('PesaPilot worker started')
     next_fanout = 0.0
     last_daily = None
+    next_daily = 0.0
     try:
         while _running:
             try:
@@ -183,9 +183,10 @@ def main() -> None:
                     logger.info('Fan-out: %s weekly, %s monthly, %s budget alerts', weekly, monthly, alerts)
                     next_fanout = now + FANOUT_SECONDS
                 local = now_nairobi()
-                if local.hour >= DAILY_HOUR and last_daily != local.date():
+                if local.hour >= DAILY_HOUR and (last_daily != local.date() or now >= next_daily):
                     last_daily = local.date()
-                    logger.info('Daily 10 PM summaries queued: %s', fanout_daily())
+                    next_daily = now + FANOUT_SECONDS
+                    logger.info('Daily summaries queued: %s', fanout_daily())
                 HEARTBEAT.write_text(str(int(time.time())))
             except Exception as exc:
                 logger.exception('Worker loop error: %s', exc)

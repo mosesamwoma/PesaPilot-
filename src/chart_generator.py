@@ -5,7 +5,7 @@ import logging
 import re
 import threading
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import matplotlib
 matplotlib.use('Agg')
@@ -17,6 +17,7 @@ from src import insights
 from src.chart_types import (
     CHART_TYPES, DARK, LIGHT, RENDERERS, ChartError, Ctx, clean_text, seaborn_rc,
 )
+from src.category_rules import CUSTOM_CATEGORY_RE
 from src.parse_sms import MpesaParser
 from src.nlp_dates import resolve_period
 from src.security import sanitize_for_prompt
@@ -48,6 +49,15 @@ _DEFAULT_TOP_N = {'pie': 7, 'donut': 7, 'waffle': 7, 'radar': 8, 'treemap': 12}
 _GROUPED_TYPES = {
     'bar', 'lollipop', 'pareto', 'pie', 'donut', 'treemap', 'waffle', 'radar', 'scatter', 'bubble', 'box', 'boxen',
     'violin', 'strip', 'swarm', 'ridge', 'kde', 'ecdf', 'stacked_bar',
+}
+_AMOUNT_ONLY = {
+    'cashflow', 'waterfall', 'cumulative', 'monthly_stack', 'stacked_area', 'slope', 'balance', 'regression', 'bubble',
+    'hexbin', 'joint', 'pair', 'correlation', 'cluster', 'overview', 'forecast', 'health', 'recurring',
+}
+_SIZE_TYPES = {'histogram', 'kde', 'ecdf', 'box', 'boxen', 'violin', 'strip', 'swarm', 'ridge', 'scatter'}
+_TOTAL_TYPES = {
+    'pie', 'donut', 'treemap', 'waffle', 'radar', 'pareto', 'stacked_bar', 'heatmap', 'hour_heatmap', 'rolling', 'calendar',
+    'weekday', 'monthday',
 }
 _FULL_HISTORY_TYPES = {'forecast': 180, 'health': 365, 'recurring': 365}
 
@@ -167,7 +177,7 @@ CHART_EXAMPLES = [
 ]
 
 
-def _spec_system_prompt() -> str:
+def _spec_system_prompt(custom: Iterable[str] = ()) -> str:
     today = today_nairobi().isoformat()
     return f"""You convert a user's chart request about their M-Pesa transactions into JSON. Today is {today}.
 Return ONLY a JSON object, no prose, with these keys:
@@ -175,7 +185,7 @@ Return ONLY a JSON object, no prose, with these keys:
 - "metric": "amount" | "count" | "transaction_cost" | "average"
 - "group_by": "merchant_category" | "recipient" | "type" | "date" | "week" | "month" | "weekday" | "hour" | null
 - "transaction_type": "spending" | "income" | "all"
-- "category_filter": one of {list(MpesaParser.CATEGORIES)} or null
+- "category_filter": one of {list(MpesaParser.CATEGORIES) + list(custom)} or null
 - "recipient_filter": a short name fragment of one merchant/person to focus on, or null
 - "top_n": integer 1-30 or null
 - "title": short title under 70 characters
@@ -213,7 +223,7 @@ def _number_after_top(q: str) -> Optional[int]:
     return _WORD_NUMBERS[m.group(1)] if m else None
 
 
-def _heuristic_spec(description: str, today: Optional[date] = None) -> Tuple[Dict[str, Any], set]:
+def _heuristic_spec(description: str, today: Optional[date] = None, custom: Iterable[str] = ()) -> Tuple[Dict[str, Any], set]:
     q = (description or '').lower()
     today = today or today_nairobi()
     spec: Dict[str, Any] = {
@@ -259,6 +269,8 @@ def _heuristic_spec(description: str, today: Optional[date] = None) -> Tuple[Dic
         explicit.add('top_n')
 
     matched = [c for c, words in _CATEGORY_WORDS.items() if re.search(r'\b(?:' + words + r')\b', q)]
+    if not matched:
+        matched = [c for c in custom if len(c) >= 4 and re.search(rf'\b{re.escape(c)}\b', q)]
     by_category = bool(re.search(r'by (?:merchant )?categor|per categor|each categor|categories', q))
     if len(matched) == 1 and not by_category:
         spec['category_filter'] = matched[0]
@@ -327,7 +339,7 @@ def _normalise(spec: Dict[str, Any], today: date) -> Dict[str, Any]:
     if out.get('transaction_type') not in TRANSACTION_TYPES:
         out['transaction_type'] = 'spending'
     category = out.get('category_filter')
-    out['category_filter'] = category if category in MpesaParser.CATEGORIES else None
+    out['category_filter'] = category if isinstance(category, str) and CUSTOM_CATEGORY_RE.fullmatch(category) else None
     recipient = out.get('recipient_filter')
     out['recipient_filter'] = clean_text(recipient, 40) if isinstance(recipient, str) and recipient.strip() else None
     try:
@@ -348,19 +360,22 @@ def _normalise(spec: Dict[str, Any], today: date) -> Dict[str, Any]:
     return out
 
 
-def parse_chart_request(groq_client, description: str) -> Dict[str, Any]:
+def parse_chart_request(groq_client, description: str, custom: Iterable[str] = ()) -> Dict[str, Any]:
     today = today_nairobi()
+    custom = tuple(custom)
     description = (description or '').strip()[:500]
-    spec, explicit = _heuristic_spec(description, today)
+    spec, explicit = _heuristic_spec(description, today, custom)
 
     llm: Optional[dict] = None
     if groq_client is not None and getattr(groq_client, 'available', True):
         try:
-            raw = groq_client.generate_chart_spec(_spec_system_prompt(), sanitize_for_prompt(description, 500))
+            raw = groq_client.generate_chart_spec(_spec_system_prompt(custom), sanitize_for_prompt(description, 500))
             llm = _extract_json(raw)
         except Exception as e:
             logger.warning(f"Chart spec LLM unavailable, using rules only: {type(e).__name__}")
     if llm:
+        if llm.get('category_filter') not in MpesaParser.CATEGORIES + custom:
+            llm['category_filter'] = None
         for key in ('chart_type', 'metric', 'group_by', 'transaction_type', 'category_filter', 'top_n', 'recipient_filter', 'title'):
             if key in llm and llm[key] not in (None, '') and key not in explicit:
                 spec[key] = llm[key]
@@ -520,12 +535,22 @@ def figure_to_base64(fig) -> Optional[str]:
     return base64.b64encode(data).decode('utf-8') if data else None
 
 
+def _supported_metric(chart: str, metric: str) -> str:
+    if chart in _AMOUNT_ONLY:
+        return 'amount'
+    if chart in _SIZE_TYPES and metric in ('count', 'average'):
+        return 'amount'
+    if chart in _TOTAL_TYPES and metric == 'average':
+        return 'amount'
+    return metric
+
+
 def _suggestions(chart: str) -> List[str]:
     return [RENDERERS[t].label for t in _RELATED.get(chart, ['bar', 'donut'])[:3] if t in RENDERERS]
 
 
 def generate_dynamic_chart(analyzer, description: str, dark: bool = True, commentary: bool = True) -> Dict[str, Any]:
-    spec = parse_chart_request(analyzer.groq, description)
+    spec = parse_chart_request(analyzer.groq, description, analyzer.custom_categories())
     return generate_from_spec(analyzer, spec, description, dark=dark, commentary=commentary)
 
 
@@ -560,6 +585,7 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
             df = fetch_chart_data(analyzer.db, spec)
 
         chart = spec['chart_type']
+        spec['metric'] = _supported_metric(chart, spec['metric'])
         renderer = RENDERERS[chart]
         if spec.get('category_filter') and spec.get('group_by') is None and chart in _GROUPED_TYPES:
             spec['group_by'] = 'recipient'
@@ -596,20 +622,25 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
         except Exception as e:
             logger.debug(f"Chart commentary skipped: {type(e).__name__}")
     summary = outcome['summary']
-    note = _stale_note(analyzer)
+    note = _stale_note(analyzer, spec)
     if note:
         summary = f"{summary} {note}"
     return _result(fig, spec, summary=summary, insight=insight, auto_reason=auto_reason, rows=len(df))
 
 
-def _stale_note(analyzer) -> str:
+def _stale_note(analyzer, spec: Dict[str, Any]) -> str:
+    if spec['chart_type'] in _SIZE_TYPES:
+        return ''
     try:
         frame = analyzer.get_frame()
         if frame is None or frame.empty:
             return ''
         last = pd.Timestamp(frame['timestamp'].max())
-        if (today_nairobi() - last.date()).days >= 3:
-            return f'Your data ends on {last:%d %b}, so the days since then look empty. Open the PesaPilot- app on your phone so it can catch up.'
+        asked_until = date.fromisoformat(spec['date_to']) if spec.get('date_to') else today_nairobi()
+        if (asked_until - last.date()).days >= 3:
+            fix = ('Open the PesaPilot- app on your phone so it can catch up.' if getattr(analyzer.db, 'supports_sql', True)
+                   else 'Export a fresh CSV from the PesaPilot- app to catch up.')
+            return f'Your data ends on {last:%d %b}, so the days since then look empty. {fix}'
     except Exception as exc:
         logger.debug(f"Stale-data note skipped: {type(exc).__name__}")
     return ''

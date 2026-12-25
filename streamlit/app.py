@@ -16,11 +16,10 @@ import plotly.graph_objects as go
 import pandas as pd
 import logging
 from typing import Optional, Any
-import plotly_charts as pc
-from src import assistant, chart_generator, insights as insight_engine
+from src import assistant, chart_generator, insights as insight_engine, plotly_charts as pc
 from src.analyzer import MpesaAnalyzer
 from src.chart_types import RENDERERS
-from src.chat_common import clean_response
+from src.chat_common import BUDGET_CATEGORIES, clean_response
 from src import fuliza as fuliza_tools, phone_csv, savings as savings_tools, statement
 from src.parse_sms import MpesaParser
 from src.category_rules import resolve_category
@@ -135,7 +134,8 @@ def _load_analyzer(signature: str) -> tuple[MpesaAnalyzer, phone_csv.LoadReport]
     frame, report = phone_csv.load_folder(DATA_DIR)
     rows = frame.to_dict(orient='records') if not frame.empty else []
     db = LocalFileDB(rows, state_dir=STATE_DIR)
-    db._df.attrs['failed_attempts'] = report.failed
+    for loaded in (db._base, db._df):
+        loaded.attrs['failed_attempts'] = report.failed
     return MpesaAnalyzer(db=db), report
 
 
@@ -309,7 +309,7 @@ def page_dashboard(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
         ("Total Transactions", summary.get('total_transactions', 0)),
         ("Total Spent", fmt_ksh(summary.get('total_spent', 0))),
         ("Total Received", fmt_ksh(summary.get('total_received', 0))),
-        ("Avg Transaction", fmt_ksh(summary.get('avg_spend', 0))),
+        ("Average Payment", fmt_ksh(summary.get('avg_spend', 0))),
     ])
     st.markdown("")
 
@@ -318,6 +318,8 @@ def page_dashboard(analyzer: MpesaAnalyzer, days: Optional[int]) -> None:
         st.subheader("Daily Spending Trend")
         if daily_trend:
             df_trend = pd.DataFrame(daily_trend)
+            df_trend['date'] = pd.to_datetime(df_trend['date'])
+            df_trend = df_trend.set_index('date').asfreq('D', fill_value=0.0).reset_index()
             fig = go.Figure()
             fig.add_trace(go.Scatter(x=df_trend['date'], y=df_trend['total_spent'], name='Spent', fill='tozeroy',
                                      line=dict(color='#ff4b6e', width=2), fillcolor='rgba(255,75,110,0.1)'))
@@ -446,7 +448,12 @@ def page_insights(analyzer: MpesaAnalyzer) -> None:
             st.markdown(f"**{health['headline']}**")
     with c2:
         st.subheader("What drives the score")
-        show_plot(pc.health_components(health), "Need at least 14 days of history.", 'i_comp')
+        scores_tab, shape_tab = st.tabs(["Scores", "Balance"])
+        with scores_tab:
+            show_plot(pc.health_components(health), "Need at least 14 days of history.", 'i_comp')
+        with shape_tab:
+            st.caption("The fuller the shape, the healthier your money. A dent shows the area to work on first.")
+            show_plot(pc.health_radar(health), "Need at least 14 days of history.", 'i_radar')
 
     if health.get('sufficient_data'):
         with st.expander("How each component is measured"):
@@ -554,7 +561,7 @@ def page_chart_studio(analyzer: MpesaAnalyzer) -> None:
                                     format_func=lambda g: "(chart default)" if g is None else g.replace('merchant_', '').title(), key="b_group")
             tx_type = st.selectbox("Transactions", ["spending", "income", "all"], key="b_tx")
         with c3:
-            category = st.selectbox("Only category", [None] + list(MpesaParser.CATEGORIES),
+            category = st.selectbox("Only category", [None] + list(MpesaParser.CATEGORIES) + analyzer.custom_categories(),
                                     format_func=lambda c: "(all)" if c is None else c.title(), key="b_cat")
             top_n = st.slider("Top N", 3, 30, 10, key="b_top")
         period_mode = st.radio("Period", ["Last N days", "Date range", "All time"], horizontal=True, key="b_period")
@@ -665,7 +672,7 @@ def page_budgets(analyzer: MpesaAnalyzer) -> None:
     with st.form("set_budget_form", clear_on_submit=True):
         fc1, fc2, fc3 = st.columns(3)
         with fc1:
-            category_input: str = st.selectbox("Category", list(MpesaParser.CATEGORIES), format_func=lambda c: c.title())
+            category_input: str = st.selectbox("Category", list(BUDGET_CATEGORIES) + analyzer.custom_categories(), format_func=lambda c: c.title())
         with fc2:
             limit_input: float = st.number_input("Monthly/weekly limit (KES)", min_value=0.0, step=500.0)
         with fc3:
@@ -687,8 +694,8 @@ def page_budgets(analyzer: MpesaAnalyzer) -> None:
     st.divider()
     st.subheader("Check for New Alerts")
     st.caption(
-        "The WhatsApp bot checks this automatically every 2 hours and pings you when a budget "
-        "crosses its threshold. Use this button to check right now instead of waiting."
+        "See which budgets have just crossed their alert threshold or gone over. "
+        "Each warning is shown once per budget period."
     )
     if st.button("Check Now", width='stretch'):
         with st.spinner("Checking budgets..."):
@@ -930,6 +937,9 @@ def page_categories(analyzer: MpesaAnalyzer) -> None:
     st.title("Fix categories")
     st.caption("Till payments often land in one big Merchants group. Tell PesaPilot- what they really are and every chart, "
                "budget and answer updates. You can also type it in Ask AI: *categorize Adan as food*.")
+    flash = st.session_state.pop('category_flash', None)
+    if flash:
+        st.success(flash)
     frame = analyzer.get_frame()
     spend = frame[frame['is_spend']] if not frame.empty else frame
     if spend.empty:
@@ -954,7 +964,7 @@ def page_categories(analyzer: MpesaAnalyzer) -> None:
                for r in summary.head(300).itertuples()}
     with st.form("fix_category"):
         picked = st.multiselect("Who or what", list(options), help="Sorted by how much you paid them.")
-        known = [c for c in MpesaParser.CATEGORIES if c != 'merchants']
+        known = [c for c in BUDGET_CATEGORIES if c != 'merchants'] + analyzer.custom_categories()
         choice = st.selectbox("Category", known + ["Something else..."])
         custom = st.text_input("Your own category (only if you picked 'Something else')", max_chars=20)
         submitted = st.form_submit_button("Apply", type="primary")
@@ -969,7 +979,7 @@ def page_categories(analyzer: MpesaAnalyzer) -> None:
         else:
             analyzer.db.set_category_rules(keys, category)
             analyzer.invalidate_caches()
-            st.success(f"{len(keys)} recipient(s) now count as {category.title()}.")
+            st.session_state['category_flash'] = f"{len(keys)} recipient(s) now count as {category.title()}."
             st.rerun()
     if rules:
         st.subheader("Your fixes")

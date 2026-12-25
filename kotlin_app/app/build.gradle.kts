@@ -5,8 +5,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-
-
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 if (keystorePropertiesFile.exists()) {

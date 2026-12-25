@@ -124,7 +124,8 @@ def financial_health(df: pd.DataFrame, today: Optional[date] = None) -> Dict:
     })
 
     recent_daily = float(last30.loc[last30['is_spend'], 'amount'].sum()) / 30
-    prior_days = 90
+    first_day = pd.Timestamp(df['date'].min()).date()
+    prior_days = max(1, min(90, (today - timedelta(days=30) - first_day).days + 1))
     prior_daily = float(prior.loc[prior['is_spend'], 'amount'].sum()) / prior_days
     ratio = (recent_daily / prior_daily) if prior_daily > 0 else None
     components.append({
@@ -204,6 +205,7 @@ def detect_recurring(df: pd.DataFrame, today: Optional[date] = None, include_lap
     end = pd.Timestamp(today or today_nairobi()).normalize()
     end = max(end, spend['date'].max())
     cutoff90 = end - pd.Timedelta(days=89)
+    observed_months = min(90, max(30, int((end - spend['date'].min()).days) + 1)) / 30
     results: List[Dict] = []
 
     for key, group in spend.groupby('recipient_key'):
@@ -233,7 +235,7 @@ def detect_recurring(df: pd.DataFrame, today: Optional[date] = None, include_lap
         if not active and not include_lapsed:
             continue
         recent = group[group['date'] >= cutoff90]
-        monthly = float(recent['amount'].sum()) / 3.0 if active else 0.0
+        monthly = float(recent['amount'].sum()) / observed_months if active else 0.0
         results.append({
             'recipient': str(group['recipient'].mode().iat[0]),
             'category': str(group['merchant_category'].mode().iat[0]),
@@ -352,12 +354,12 @@ def period_comparison(df: pd.DataFrame, days: int = 30, today: Optional[date] = 
     cur_income = float(cur.loc[cur['is_income'], 'amount'].sum())
     prev_income = float(prev.loc[prev['is_income'], 'amount'].sum())
 
-    series = daily_spend(df, df['date'].min(), pd.Timestamp(today))
+    past = daily_spend(df, df['date'].min(), pd.Timestamp(today) - pd.Timedelta(days=days))
     percentile = None
-    if len(series) >= days * 3:
-        rolling = series.rolling(days).sum().dropna().iloc[::7]
+    if len(past) >= days * 2:
+        rolling = past.rolling(days).sum().dropna().iloc[::-7]
         if len(rolling) >= 5:
-            percentile = float((rolling <= cur_spend).mean() * 100)
+            percentile = float((rolling < cur_spend).mean() * 100)
 
     def pct(a: float, b: float) -> Optional[float]:
         return round((a - b) / b * 100, 1) if b > 0 else None

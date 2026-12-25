@@ -19,7 +19,7 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from src.category_rules import RuleStore, apply_rules
-from src.constants import ALL_TYPES, INCOME_TYPES, SPENDING_TYPES
+from src.constants import ALL_TYPES, SPENDING_TYPES
 from src.frames import build_frame, newest_balance, recipient_key
 from src.security import is_placeholder
 from src.sql_guard import is_safe_select_sql
@@ -287,7 +287,13 @@ def _pg_connection_kwargs() -> Dict[str, Any]:
     return kwargs
 
 
-def _summarize(df: pd.DataFrame, fallback_balance: float) -> Dict:
+def _without_free_balance_checks(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    return df[~((df['type'] == 'balance') & (df['transaction_cost'].fillna(0) <= 0))]
+
+
+def _summarize(df: pd.DataFrame, current_balance: float) -> Dict:
     empty = {
         'total_transactions': 0,
         'total_spent': 0,
@@ -295,16 +301,13 @@ def _summarize(df: pd.DataFrame, fallback_balance: float) -> Dict:
         'avg_spend': 0,
         'debit_count': 0,
         'credit_count': 0,
-        'balance': fallback_balance,
+        'balance': current_balance,
         'total_transaction_cost': 0,
         'span_days': 0,
     }
+    df = _without_free_balance_checks(df)
     if df.empty:
         return empty
-
-    balance = fallback_balance
-    if 'balance' in df.columns and df['balance'].notna().any():
-        balance = float(df['balance'].dropna().iloc[0])
 
     debits = df[df['type'].isin(SPENDING_TYPES)]
     credits = df[df['type'] == 'credit']
@@ -323,7 +326,7 @@ def _summarize(df: pd.DataFrame, fallback_balance: float) -> Dict:
         'avg_spend': float(debits['amount'].mean()) if not debits.empty else 0,
         'debit_count': len(debits),
         'credit_count': len(credits),
-        'balance': balance,
+        'balance': current_balance,
         'total_transaction_cost': total_cost,
     }
 
@@ -816,9 +819,7 @@ class PostgresDB:
                 "ORDER BY occurred_at DESC, id DESC",
                 (uid, _aware_nairobi(since)),
             )
-        df = pd.DataFrame(data)
-        fallback = self._get_latest_balance() if df.empty or df['balance'].isna().all() else 0.0
-        return _summarize(df, fallback)
+        return _summarize(pd.DataFrame(data), self._get_latest_balance())
 
     def get_today_summary(self) -> Dict:
         try:
@@ -872,6 +873,14 @@ class PostgresDB:
             if df.empty:
                 return report
 
+            balances = df['balance'].dropna()
+            if not balances.empty:
+                report['closing_balance'] = float(balances.iloc[-1])
+
+            df = _without_free_balance_checks(df)
+            if df.empty:
+                return report
+
             df['timestamp'] = pd.to_datetime(df['timestamp'], format='ISO8601', errors='coerce')
             debits = df[df['type'].isin(SPENDING_TYPES)].copy()
             credits = df[df['type'] == 'credit']
@@ -882,10 +891,6 @@ class PostgresDB:
             report['total_spent'] = float(debits['amount'].sum()) if not debits.empty else 0.0
             report['total_received'] = float(credits['amount'].sum()) if not credits.empty else 0.0
             report['total_fees'] = float(debits['transaction_cost'].fillna(0).sum()) if not debits.empty else 0.0
-
-            balances = df['balance'].dropna()
-            if not balances.empty:
-                report['closing_balance'] = float(balances.iloc[-1])
 
             if debits.empty:
                 return report
@@ -1912,6 +1917,9 @@ class LocalFileDB:
             'biggest_expense': None,
             'busiest_day': None,
         }
+        newest = newest_balance(df, start, end)
+        if newest:
+            report['closing_balance'] = newest[1]
         if df.empty:
             return report
         debits = df[df['is_spend']]
@@ -1921,9 +1929,6 @@ class LocalFileDB:
         report['total_spent'] = float(debits['amount'].sum()) if not debits.empty else 0.0
         report['total_received'] = float(credits['amount'].sum()) if not credits.empty else 0.0
         report['total_fees'] = float(debits['transaction_cost'].sum()) if not debits.empty else 0.0
-        bal = df['balance'].dropna()
-        if not bal.empty:
-            report['closing_balance'] = float(bal.iloc[-1])
         if not debits.empty:
             by_cat = debits.groupby('merchant_category').agg(total_amount=('amount', 'sum'), transaction_count=('amount', 'count')).reset_index().sort_values('total_amount', ascending=False)
             report['categories'] = [{'category': r['merchant_category'], 'total_amount': float(r['total_amount']), 'transaction_count': int(r['transaction_count'])} for _, r in by_cat.iterrows()]

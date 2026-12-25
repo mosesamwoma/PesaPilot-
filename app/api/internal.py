@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
+import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -157,7 +158,7 @@ def _welcome_text() -> str:
         '2. Open the app and allow SMS access.\n'
         '3. Send "link" here, enter your PIN, and type the code I give you into the app.\n'
         'That is the only setup. New M-Pesa messages then arrive on their own, and a short summary comes every '
-        'night at 10 PM (send "daily off" to stop it). Send "help" for everything else.'
+        'day (send "daily off" to stop it). Send "help" for everything else.'
     )
 
 
@@ -441,7 +442,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
     if toggle:
         enabled = toggle.group(2) == 'on'
         db.set_summary_flag(uid, toggle.group(1), enabled)
-        note = ' You will get it every night at 10 PM.' if toggle.group(1) == 'daily' and enabled else ''
+        note = ' You will get it every day.' if toggle.group(1) == 'daily' and enabled else ''
         return [f'{toggle.group(1).title()} summaries are now {"on" if enabled else "off"}.{note}']
     if lowered.startswith('ask ') or lowered.startswith('/ask '):
         return _gate(db, uid, row, 'ask:' + stripped.split(None, 1)[1])
@@ -457,7 +458,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         audit(uid, 'category_rule', {'action': (parse_category_command(stripped) or {}).get('action')}, role='pp_worker')
         return [_clip(reply)]
     if lowered.startswith('set budget'):
-        parsed, error = parse_set_budget(stripped)
+        parsed, error = parse_set_budget(stripped, analyzer.custom_categories())
         if error or not parsed:
             return [_clip(error or 'Could not read that budget.')]
         result = analyzer.set_budget(parsed['category'], parsed['amount'], parsed['period'])
@@ -480,7 +481,9 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str) -> Reply:
         lines = [f'{len(flagged)} unusual transaction(s) in the last 90 days:']
         for item in flagged[:5]:
             reason = (item.get('reasons') or ['flagged'])[0]
-            lines.append(f"KES {float(item.get('amount') or 0):,.0f} to {item.get('recipient') or 'unknown'} - {reason}")
+            when = pd.to_datetime(item.get('timestamp'), errors='coerce')
+            day = '' if pd.isna(when) else f'{when:%d %b %H:%M}: '
+            lines.append(f"{day}KES {float(item.get('amount') or 0):,.0f} to {item.get('recipient') or 'unknown'} - {reason}")
         return [_clip('\n'.join(lines))]
     if lowered in ('today', 'daily summary', 'daily', '/today'):
         return [_clip(daily_summary_text(analyzer.db.get_today_summary()))]
@@ -506,7 +509,7 @@ def _handle_pending(db, uid: str, row: Dict, raw_text: str) -> List[str]:
         if stripped.upper() not in ('I AGREE', 'AGREE'):
             return [_consent_text()]
         db.set_pending_command(uid, 'pin', 7 * 24 * 60)
-        return ['Thank you. Choose a 4-12 digit PIN. You will use it to unlock sensitive actions and to add transactions.']
+        return ['Thank you. Choose a 4-12 digit PIN. You will use it to unlock your answers and to confirm sensitive actions.']
     if command == 'pin':
         if not PIN_RE.fullmatch(stripped):
             return ['PIN must be 4 to 12 digits.']

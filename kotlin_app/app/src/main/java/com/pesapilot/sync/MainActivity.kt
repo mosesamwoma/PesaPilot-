@@ -18,6 +18,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
@@ -33,7 +34,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -202,13 +202,17 @@ class MainActivity : AppCompatActivity() {
         if (!hasSmsPermission()) return
         val appContext = applicationContext
         background.execute {
-            val current = AppSettings(appContext)
-            Scheduler.ensure(appContext)
-            if (current.isLinked()) {
-                InboxScanner.scan(appContext)
-                Scheduler.syncSoon(appContext)
+            try {
+                val current = AppSettings(appContext)
+                Scheduler.ensure(appContext)
+                if (current.isLinked()) {
+                    InboxScanner.scan(appContext)
+                    Scheduler.syncSoon(appContext)
+                }
+                if (current.autoExportEnabled) AutoExport.run(appContext)
+            } catch (e: Exception) {
+                Log.w("PesaPilot", "Catch-up failed: ${e.javaClass.simpleName}")
             }
-            if (current.autoExportEnabled) AutoExport.run(appContext)
         }
     }
 
@@ -1065,18 +1069,18 @@ class MainActivity : AppCompatActivity() {
         val appContext = applicationContext
         background.execute {
             val key = AppSettings(appContext).deviceKey()
-            if (key != null) {
-                try {
-                    ApiClient(BuildConfig.SERVER_URL).unlink(key)
-                } catch (e: IOException) {
-                }
+            val removed = key == null || try {
+                ApiClient(BuildConfig.SERVER_URL).unlink(key).code in setOf(200, 204, 401)
+            } catch (e: Exception) {
+                false
             }
             AppSettings(appContext).clearLink()
             Store.get(appContext).clear()
             Scheduler.cancelAll(appContext)
             Scheduler.ensure(appContext)
             runOnUiThread {
-                message = "This phone is unlinked."
+                message = if (removed) "This phone is unlinked."
+                else "This phone is unlinked here, but the server could not be reached. Send \"unlink\" on WhatsApp to remove it there too."
                 render()
             }
         }

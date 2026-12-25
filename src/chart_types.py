@@ -552,8 +552,8 @@ def render_radar(ctx: Ctx) -> Dict:
 
 def render_stacked_bar(ctx: Ctx) -> Dict:
     key = ctx.key if ctx.key not in TIME_KEYS else 'merchant_category'
-    pivot = ctx.df.pivot_table(values='amount' if ctx.metric == 'average' else ctx.metric, index=key, columns='weekday',
-                               aggfunc='mean' if ctx.metric == 'average' else 'sum', fill_value=0)
+    pivot = ctx.df.pivot_table(values='amount' if ctx.metric in ('average', 'count') else ctx.metric, index=key, columns='weekday',
+                               aggfunc='size' if ctx.metric == 'count' else 'sum', fill_value=0)
     cols = [d for d in DAY_ORDER if d in pivot.columns]
     if not cols or pivot.empty or pivot.values.max() == 0:
         raise ChartError("Not enough data yet for a stacked breakdown.")
@@ -629,7 +629,7 @@ def render_stacked_area(ctx: Ctx) -> Dict:
     ctx.style()
     grand_total = float(pivot.values.sum())
     share = pivot.sum().max() / grand_total * 100 if grand_total > 0 else 0.0
-    return _out(f"{clean_text(pivot.sum().idxmax())} is the largest layer ({share:.0f}% of all spending).")
+    return _out(f"{clean_text(pivot.sum().idxmax())} is the largest layer ({share:.0f}% of the total).")
 
 
 def _positive(ctx: Ctx, minimum: int = 2) -> pd.Series:
@@ -892,7 +892,7 @@ def render_hexbin(ctx: Ctx) -> Dict:
     ctx.ax.set_ylabel('Amount (KES, log scale)')
     ctx.style()
     busiest = int(np.floor(data['hour']).mode().iat[0])
-    return _out(f"Payments cluster at {busiest}:00; darker hexagons show where most transactions land by hour and size.")
+    return _out(f"Payments cluster at {busiest}:00; brighter hexagons show where most transactions land by hour and size.")
 
 
 def render_joint(ctx: Ctx) -> Dict:
@@ -1027,33 +1027,36 @@ def render_line(ctx: Ctx, area: bool = False) -> Dict:
         leader = long.groupby(key)['value'].sum().idxmax()
         summary = f"{clean_text(leader)} leads across {long[key].nunique()} groups, shown per {_bucket_label(rule)}."
     else:
-        daily = _daily(ctx.df, metric)
-        rule = 'D'
-        if key == 'week':
-            daily = daily.resample('W-SUN').sum() if metric != 'average' else daily.resample('W-SUN').mean()
-            rule = 'W-SUN'
-        elif key == 'month':
-            daily = daily.resample('MS').sum() if metric != 'average' else daily.resample('MS').mean()
-            rule = 'MS'
+        rule = {'week': 'W-SUN', 'month': 'MS'}.get(key, 'D')
+        if metric == 'average':
+            daily = ctx.df.set_index('timestamp')['amount'].resample(rule).mean().dropna()
+        else:
+            daily = _daily(ctx.df, metric)
+            if rule != 'D':
+                daily = daily.resample(rule).sum()
         color = ctx.theme['accent2']
         ctx.ax.plot(daily.index, daily.values, color=color, linewidth=2.0, marker='o' if len(daily) <= 60 else None, markersize=4)
         if area:
             ctx.ax.fill_between(daily.index, daily.values, color=color, alpha=0.18)
-        if rule == 'D' and len(daily) >= 14:
+        if rule == 'D' and len(daily) >= 14 and metric != 'average':
             ma = daily.rolling(7, min_periods=3).mean()
             ctx.ax.plot(daily.index, ma.values, color=ctx.theme['accent3'], linewidth=1.8, linestyle='-', alpha=0.9, label='7-day average')
-        avg = float(daily.mean())
+        avg = float(ctx.df['amount'].mean()) if metric == 'average' else float(daily.mean())
         unit = {'D': 'day', 'W-SUN': 'week', 'MS': 'month'}[rule]
+        average_label = (f"Average {fmt_value(metric, avg)} per payment" if metric == 'average'
+                         else f"Average {fmt_value(metric, avg)}/{unit} (incl. quiet {unit}s)")
         ctx.ax.axhline(avg, color=ctx.theme['accent'], linestyle='--', linewidth=1.2,
-                       label=f"Average {fmt_value(metric, avg)}/{unit} (incl. quiet {unit}s)")
+                       label=average_label)
         peak_idx = daily.idxmax()
-        ctx.ax.annotate(f"Peak {fmt_value(metric, daily.max())}\n{peak_idx.strftime('%d %b %Y')}", (peak_idx, daily.max()),
+        peak_name = peak_idx.strftime({'D': '%d %b %Y', 'W-SUN': 'week to %d %b %Y', 'MS': '%b %Y'}[rule])
+        ctx.ax.annotate(f"Peak {fmt_value(metric, daily.max())}\n{peak_name}", (peak_idx, daily.max()),
                         xytext=(12, -6), textcoords='offset points', fontsize=8, color=ctx.theme['text'],
                         arrowprops={'arrowstyle': '-', 'color': ctx.theme['muted']})
         ctx.ax.legend(loc='upper left')
         ctx.ax.set_ylabel(f"{ctx.metric_label}")
-        summary = (f"Peak: {peak_idx.strftime('%d %b %Y')} at {fmt_value(metric, daily.max())}. "
-                   f"Average {fmt_value(metric, avg)} per {unit} across {len(daily)} {unit}s (quiet {unit}s included).")
+        summary = f"Peak: {peak_name} at {fmt_value(metric, daily.max())}. "
+        summary += (f"Average {fmt_value(metric, avg)} per payment across {len(ctx.df)} payments." if metric == 'average'
+                    else f"Average {fmt_value(metric, avg)} per {unit} across {len(daily)} {unit}s (quiet {unit}s included).")
     _date_axis(ctx.ax)
     if ctx.standalone:
         ctx.fig.autofmt_xdate(rotation=45)
@@ -1093,7 +1096,7 @@ def render_rolling(ctx: Ctx) -> Dict:
     ctx.style()
     now, before = float(ma30.dropna().iloc[-1]), float(ma30.dropna().iloc[max(-len(ma30.dropna()), -31)])
     change = (now - before) / before * 100 if before > 0 else 0.0
-    return _out(f"30-day average is KES {now:,.0f}/day, {'up' if change >= 0 else 'down'} {abs(change):.0f}% from a month earlier; "
+    return _out(f"30-day average is {fmt_value(ctx.metric, now)}/day, {'up' if change >= 0 else 'down'} {abs(change):.0f}% from a month earlier; "
                 f"spikes are the labelled days.")
 
 
@@ -1299,7 +1302,7 @@ def render_monthday(ctx: Ctx) -> Dict:
     df = ctx.df
     _need(df, 3, "Not enough transactions to compare days of the month.")
     day = df['date'].dt.day
-    totals = df.groupby(day)['amount'].sum() if ctx.metric != 'count' else df.groupby(day).size().astype(float)
+    totals = df.groupby(day).size().astype(float) if ctx.metric == 'count' else df.groupby(day)[ctx.metric].sum()
     totals = totals.reindex(range(1, 32), fill_value=0.0).astype(float)
     peak = int(np.argmax(totals.values))
     colors = [ctx.theme['accent2'] if i == peak else ctx.theme['accent'] for i in range(31)]
@@ -1316,7 +1319,8 @@ def render_monthday(ctx: Ctx) -> Dict:
     thirds = [float(totals.iloc[0:10].sum()), float(totals.iloc[10:20].sum()), float(totals.iloc[20:].sum())]
     names = ['the first 10 days', 'days 11 to 20', 'the last days']
     top = int(np.argmax(thirds))
-    return _out(f"Most of your money moves on day {peak + 1}. By stretch of the month, {names[top]} take the biggest share "
+    lead = {'count': 'You transact most often', 'transaction_cost': 'You pay the most in fees'}.get(ctx.metric, 'Most of your money moves')
+    return _out(f"{lead} on day {peak + 1}. By stretch of the month, {names[top]} take the biggest share "
                 f"({thirds[top] / max(sum(thirds), 1) * 100:.0f}%).")
 
 
@@ -1352,8 +1356,14 @@ def render_slope(ctx: Ctx) -> Dict:
     change = (table['b'] - table['a'])
     up = change.idxmax()
     down = change.idxmin()
-    return _out(f"{str(up).title()} rose most (KES {change[up]:+,.0f}); {str(down).title()} moved most the other way "
-                f"(KES {change[down]:+,.0f}) between the two halves of the period.")
+    parts = []
+    if change[up] > 0:
+        parts.append(f"{str(up).title()} rose most (KES {change[up]:+,.0f})")
+    if change[down] < 0:
+        parts.append(f"{str(down).title()} fell most (KES {change[down]:+,.0f})")
+    if not parts:
+        return _out("Every category stayed the same between the two halves of the period.")
+    return _out(f"{'; '.join(parts)} between the two halves of the period.")
 
 
 def render_fees(ctx: Ctx) -> Dict:

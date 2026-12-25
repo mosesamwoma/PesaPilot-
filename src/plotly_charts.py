@@ -126,11 +126,17 @@ def sankey(df: pd.DataFrame, top_sources: int = 5, top_cats: int = 7) -> Optiona
     wallet = len(top_src)
     sources, targets, values = [], [], []
     for i, v in enumerate(top_src.values):
-        sources.append(i); targets.append(wallet); values.append(float(v))
+        sources.append(i)
+        targets.append(wallet)
+        values.append(float(v))
     for j, v in enumerate(top_c.values):
-        sources.append(wallet); targets.append(wallet + 1 + j); values.append(float(v))
+        sources.append(wallet)
+        targets.append(wallet + 1 + j)
+        values.append(float(v))
     if fees > 0:
-        sources.append(wallet); targets.append(len(labels) - 1); values.append(fees)
+        sources.append(wallet)
+        targets.append(len(labels) - 1)
+        values.append(fees)
     palette = px.colors.qualitative.Bold
     fig = go.Figure(go.Sankey(
         node=dict(label=labels, pad=18, thickness=16, color=[palette[i % len(palette)] for i in range(len(labels))]),
@@ -278,9 +284,12 @@ def health_radar(health: Dict) -> Optional[go.Figure]:
     comps = health['components']
     names = [c['name'] for c in comps] + [comps[0]['name']]
     vals = [c['score'] for c in comps] + [comps[0]['score']]
-    fig = go.Figure(go.Scatterpolar(r=vals, theta=names, fill='toself', line=dict(color=ACCENT), fillcolor='rgba(0,212,170,0.25)'))
+    fig = go.Figure(go.Scatterpolar(r=vals, theta=names, fill='toself', hovertemplate='%{theta}: %{r:.0f}/100<extra></extra>',
+                                   line=dict(color=ACCENT), fillcolor='rgba(0,212,170,0.25)'))
     fig.update_layout(polar=dict(bgcolor=BG, radialaxis=dict(range=[0, 100], gridcolor=GRID), angularaxis=dict(gridcolor=GRID)))
-    return _layout(fig, 340)
+    _layout(fig, 340)
+    fig.update_layout(margin=dict(l=90, r=90, t=36, b=36))
+    return fig
 
 
 def recurring_bars(items: List[Dict]) -> Optional[go.Figure]:

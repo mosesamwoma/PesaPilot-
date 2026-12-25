@@ -103,8 +103,8 @@ def _read_rows(path: Path, report: LoadReport) -> List[Dict[str, str]]:
             for row in reader:
                 rows.append({k: (v or '') for k, v in row.items() if k})
     except (OSError, UnicodeDecodeError, csv.Error) as exc:
-        report.problems.append(f'{path.name}: {type(exc).__name__}')
-        return []
+        kept = f'only the first {len(rows):,} messages could be read' if rows else 'the file could not be read'
+        report.problems.append(f'{path.name}: {kept} ({type(exc).__name__}). Export it again.')
     return rows
 
 

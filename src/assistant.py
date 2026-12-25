@@ -98,7 +98,7 @@ def answer(az: MpesaAnalyzer, question: str, dark: bool = False, dashboard: bool
         return Reply(local_qa.smalltalk_reply(question) or 'Hello! Ask me anything about your spending.', intent=intent)
 
     if intent == 'set_budget':
-        parsed, problem = parse_set_budget(question)
+        parsed, problem = parse_set_budget(question, az.custom_categories())
         if parsed is None:
             return Reply(clean_response(f"{problem}"), intent=intent)
         result = az.set_budget(parsed['category'], parsed['amount'], period=parsed['period'])

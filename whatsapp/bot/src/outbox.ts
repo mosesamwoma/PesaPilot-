@@ -39,9 +39,9 @@ export class OutboxPump {
         await this.wait(jitter(300, 1800, this.random));
         let delivered = false;
         try {
-          await this.transport.typing(item.jid, true);
+          await this.typing(item.jid, true);
           await this.transport.sendText(item.jid, item.body);
-          await this.transport.typing(item.jid, false);
+          await this.typing(item.jid, false);
           delivered = true;
           sent += 1;
         } catch (error) {
@@ -59,6 +59,14 @@ export class OutboxPump {
       this.running = false;
     }
     return sent;
+  }
+
+  private async typing(jid: string, on: boolean): Promise<void> {
+    try {
+      await this.transport.typing(jid, on);
+    } catch {
+      this.log('typing indicator failed');
+    }
   }
 
   start(intervalMs = 5000): void {
