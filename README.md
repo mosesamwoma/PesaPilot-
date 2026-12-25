@@ -120,7 +120,7 @@ flowchart LR
 | --- | --- |
 | `bot` | Holds the WhatsApp session, forwards direct messages, sends replies and charts. Never touches the database. |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. |
-| `api` | The only public service, behind nginx: phone sync, the account page and sessions. |
+| `api` | The only public service, behind nginx: phone sync, one-time account links and account sessions. |
 | `worker` | Saves synced messages, queues daily, weekly and monthly summaries and budget alerts, purges expired data. |
 | `migrate` | Creates roles and schema, seeds secrets, runs the admin tool. |
 
@@ -137,7 +137,7 @@ flowchart LR
 | `did I use Fuliza`, `any reversals`, `how much to M-Shwari` | Fuliza, reversal and savings answers |
 | `what should I categorize` | The unsorted recipients worth fixing first |
 | `anomalies` | Unusual transactions |
-| `dashboard` | Private link to the account page (export or delete your data) |
+| `dashboard` | Private one-time link to paste into the app's Account tab (download or delete your data) |
 | `pin`, `delete`, `help` | Change PIN, erase everything, full list |
 | anything else | A question. Charts arrive as images. |
 

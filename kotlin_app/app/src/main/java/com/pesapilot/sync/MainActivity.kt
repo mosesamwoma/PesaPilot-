@@ -65,6 +65,8 @@ class MainActivity : AppCompatActivity() {
     private var accountSummary: AccountSummary? = null
     private var accountLoading = false
     private var accountError: String? = null
+    private var accountLinkDraft = ""
+    private var linkCodeDraft = ""
 
     private var lastSignature = ""
 
@@ -347,6 +349,7 @@ class MainActivity : AppCompatActivity() {
                     key != null -> api.downloadExport(key, it)
                     else -> return "Sign in or link this phone to download your data."
                 }
+                if (status == 401 && session != null && key != null) status = api.downloadExport(key, it)
             }
         } catch (e: Exception) {
             status = -1
@@ -359,10 +362,10 @@ class MainActivity : AppCompatActivity() {
         }
         return when (status) {
             200 -> "Saved. The file holds your transactions, budgets and settings from PesaPilot-."
-            401 -> if (session != null) {
-                "Your private account link has expired. Sign out and sign in again to download your data."
-            } else {
+            401 -> if (key != null) {
                 "This phone is no longer linked. Link it again to download your data."
+            } else {
+                "Your private account link has expired. Sign out and sign in again to download your data."
             }
             429 -> "You have downloaded your data a few times already. Try again in an hour."
             0, -1 -> "Could not download your data. Check your internet connection and try again."
@@ -450,6 +453,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun color(id: Int): Int = ContextCompat.getColor(this, id)
 
+    private fun keepDraft(input: EditText, onChange: (String) -> Unit) {
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                onChange(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+    }
+
     private fun renderNavigation() {
         navigation.removeAllViews()
         for (tab in AppTab.values()) {
@@ -473,6 +486,7 @@ class MainActivity : AppCompatActivity() {
             item.setOnClickListener {
                 if (selectedTab != tab) {
                     selectedTab = tab
+                    message = null
                     scroll.scrollTo(0, 0)
                     render()
                 }
@@ -537,6 +551,8 @@ class MainActivity : AppCompatActivity() {
                 InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             input.setSingleLine(true)
             input.isEnabled = !busy
+            input.setText(accountLinkDraft)
+            keepDraft(input) { accountLinkDraft = it }
             val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             params.topMargin = dp(12)
             input.layoutParams = params
@@ -606,6 +622,7 @@ class MainActivity : AppCompatActivity() {
                         accountSessionToken = session
                         accountSummary = null
                         accountError = null
+                        accountLinkDraft = ""
                         render()
                         loadAccountSummary()
                     }
@@ -913,6 +930,8 @@ class MainActivity : AppCompatActivity() {
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         input.setSingleLine(true)
         input.isEnabled = !busy
+        input.setText(linkCodeDraft)
+        keepDraft(input) { linkCodeDraft = it }
         val inputParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         inputParams.topMargin = dp(16)
         input.layoutParams = inputParams
@@ -971,6 +990,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 busy = false
                 message = outcome
+                if (settings.isLinked()) linkCodeDraft = ""
                 render()
             }
         }
