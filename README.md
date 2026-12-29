@@ -67,7 +67,7 @@ You need Python 3.11 or newer and an Android phone with PesaPilot-. Download the
 git clone https://github.com/mosesamwoma/PesaPilot-.git
 cd PesaPilot-
 pip install -r requirements.txt
-DASHBOARD_PASSWORD=choose-a-password streamlit run streamlit/app.py --server.address 127.0.0.1
+DASHBOARD_PASSWORD=choose-a-password streamlit run .streamlit/app.py --server.address 127.0.0.1
 ```
 
 4. To catch up later, export only the new messages, copy the file into `data/raw` and press **Refresh data**.
@@ -155,8 +155,8 @@ flowchart LR
 An administrator manages people from their own chat, after their PIN. Nobody else sees these commands or gets a hint that they exist, and the database checks the admin right again on every call. Make the first administrator once on the server:
 
 ```bash
-docker compose run --rm migrate python scripts/admin.py users
-docker compose run --rm migrate python scripts/admin.py make-admin --user <first 8 characters of the id>
+docker compose run --rm migrate python admin.py users
+docker compose run --rm migrate python admin.py make-admin --user <first 8 characters of the id>
 ```
 
 | Send | Result |
@@ -196,7 +196,7 @@ Reload PostgreSQL and keep port 5432 closed to the internet.
 ```bash
 git clone https://github.com/mosesamwoma/PesaPilot-.git
 cd PesaPilot-
-scripts/gen-secrets.sh
+./gen-secrets.sh
 ```
 
 The script writes `.env` (mode 600) with fresh secrets, refuses to overwrite an existing file and prints one command that sets the database superuser password. Run it, then edit `.env`: set `PP_PUBLIC_BASE_URL`, `PP_ALLOWED_HOSTS` and `PP_SUPPORT_CONTACT`, and optionally `GROQ_API_KEY` and `BOT_PAIRING_NUMBER`.
@@ -233,13 +233,13 @@ If you already have a certbot-managed site, merge the location rules into it ins
 **5. Invite people**
 
 ```bash
-docker compose run --rm migrate python scripts/admin.py join-code --uses 1 --days 7 --label "Name"
+docker compose run --rm migrate python admin.py join-code --uses 1 --days 7 --label "Name"
 ```
 
 **6. Update**
 
 ```bash
-./scripts/backup.sh
+./backup_db.sh
 git pull
 docker compose up -d --build
 ```
@@ -249,17 +249,17 @@ The schema upgrade is automatic and keeps existing rows: `schema/0001_init.sql` 
 **Everyday commands**
 
 ```bash
-alias pp-admin='docker compose run --rm migrate python scripts/admin.py'
+alias pp-admin='docker compose run --rm migrate python admin.py'
 docker compose ps
 docker compose logs -f core worker bot
 pp-admin users
 pp-admin usage --days 30
 pp-admin codes
 pp-admin reset-pin --user <first 8 characters of the id>
-./scripts/backup.sh
+./backup_db.sh
 ```
 
-`scripts/backup.sh` writes a verified, owner-only dump to `~/pesapilot-backups` and keeps the newest 14. Schedule it with `crontab -e`, keep one copy off the server, store the keys from `.env` separately from the dumps, and test a restore once.
+`backup_db.sh` writes a verified, owner-only dump to `~/pesapilot-backups` and keeps the newest 14. Schedule it with `crontab -e`, keep one copy off the server, store the keys from `.env` separately from the dumps, and test a restore once.
 
 ---
 

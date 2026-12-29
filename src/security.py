@@ -29,7 +29,7 @@ def load_internal_token() -> str:
     if is_placeholder(token) or len(token) < 32 or len(set(token)) < 12:
         raise RuntimeError(
             "PP_INTERNAL_TOKEN must be a random secret of at least 32 characters. "
-            "Run scripts/gen-secrets.sh to create one."
+            "Run ./gen-secrets.sh to create one."
         )
     return token
 

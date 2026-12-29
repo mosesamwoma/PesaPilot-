@@ -17,14 +17,14 @@ x-server-db: &server-db
   PP_DB_NAME: ${PP_DB_NAME:-pesapilot-_db}
   PP_DB_SSLMODE: ${PP_DB_SSLMODE:-require}
   PP_DB_SSLROOTCERT: ${PP_DB_SSLROOTCERT:-}
-  PP_CONTEXT_KEY: ${PP_CONTEXT_KEY:?run scripts/gen-secrets.sh}
+  PP_CONTEXT_KEY: ${PP_CONTEXT_KEY:?run ./gen-secrets.sh}
 
 services:
   migrate:
     <<: *hardened
     restart: "no"
     build: {context: ., dockerfile: Dockerfile}
-    command: ["python", "scripts/migrate.py"]
+    command: ["python", "migrate.py"]
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       <<: *server-db
@@ -32,7 +32,7 @@ services:
       PP_DB_SUPERUSER_PASSWORD: ${PP_DB_SUPERUSER_PASSWORD:?}
       PP_API_DB_PASSWORD: ${PP_API_DB_PASSWORD:?}
       PP_WORKER_DB_PASSWORD: ${PP_WORKER_DB_PASSWORD:?}
-      PP_JOIN_CODE: ${PP_JOIN_CODE:?run scripts/gen-secrets.sh}
+      PP_JOIN_CODE: ${PP_JOIN_CODE:?run ./gen-secrets.sh}
       PP_JOIN_CODE_TTL_DAYS: ${PP_JOIN_CODE_TTL_DAYS:-30}
       PP_JOIN_CODE_MAX_USES: ${PP_JOIN_CODE_MAX_USES:-1}
       PP_ENCRYPTION_KEY: ${PP_ENCRYPTION_KEY:?}

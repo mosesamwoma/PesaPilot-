@@ -15,8 +15,8 @@ RUN pip install -r requirements.txt \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pesapilot
 COPY app ./app
 COPY src ./src
-COPY scripts ./scripts
+COPY migrate.py admin.py ./
 COPY schema ./schema
 USER 10001:10001
 EXPOSE 8000
-CMD ["python", "scripts/migrate.py"]
+CMD ["python", "migrate.py"]

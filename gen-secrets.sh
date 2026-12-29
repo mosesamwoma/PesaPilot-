@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")"
 
 if [ -e .env ]; then
   echo "Refusing to overwrite existing .env. Move it away first." >&2

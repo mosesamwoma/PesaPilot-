@@ -465,7 +465,7 @@ class PostgresDB:
             if signature is None:
                 raise RuntimeError(
                     "PP_CONTEXT_KEY is required for the signed RLS context; "
-                    "set it to the same 32-byte key used by scripts/migrate.py"
+                    "set it to the same 32-byte key used by migrate.py"
                 )
             else:
                 cur.execute("SELECT app.set_user_context(%s, %s)", (user_id, signature))

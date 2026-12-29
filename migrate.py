@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent
 SCHEMA_FILE = ROOT / "schema" / "0001_init.sql"
 MIGRATION_NAME = "0001_init.sql"
 MIN_SERVER_VERSION = 130000
