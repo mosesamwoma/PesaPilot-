@@ -7,7 +7,7 @@ import pandas as pd
 
 from src.frames import DAY_ORDER, newest_balance
 from src.insights import detect_recurring, runway
-from src.nlp_dates import MONTH_NUMBERS, Period, resolve_period
+from src.nlp_dates import MONTH_NUMBERS, Period, resolve_period, when_phrase
 from src.timeutil import today_nairobi
 
 BILL_WINDOW_DAYS = 7
@@ -225,7 +225,7 @@ def is_business_question(text: str) -> bool:
 
 def sales_line(frame: pd.DataFrame, period: Period) -> str:
     sales = _sales(frame, period)
-    label = period.label if period.label.startswith(('in ', 'today', 'yesterday', 'this ', 'last week')) else f'in {period.label}'
+    label = when_phrase(period.label)
     if sales.empty:
         return f'Sales {label}: none.'
     return f'Sales {label}: {kes(sales["amount"].sum())} from {len(sales)} payment{"" if len(sales) == 1 else "s"}.'
@@ -258,7 +258,9 @@ def business_text(frame: pd.DataFrame, question: str, today: Optional[date] = No
     start = period.date_from or pd.Timestamp(sales['date'].min()).date()
     stop = min(period.date_to or end, end)
     days = max((stop - start).days + 1, 1)
-    lines = [sales_line(frame, period), f'That is about {kes(sales["amount"].sum() / days)} a day.']
+    lines = [sales_line(frame, period)]
+    if days > 1:
+        lines.append(f'That is about {kes(sales["amount"].sum() / days)} a day.')
     if period.date_from:
         shift = timedelta(days=max(days, 7) if period.label == 'this week' else days)
         before = Period(start - shift, stop - shift, 'before')

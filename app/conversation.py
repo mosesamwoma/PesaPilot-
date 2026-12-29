@@ -174,7 +174,8 @@ def _period_report(analyzer, state: ChatState, kind: str, full: bool) -> str:
     options = [
         ('By category', f'donut chart of my spending by category {when}'),
         ('Top people and places', f'top 5 places I spend on {when}'),
-        ('Compare months', 'money in vs money out by month chart'),
+        ('Compare months', 'money in vs money out by month chart') if kind == 'monthly'
+        else ('Compare weeks', 'compare last week with the week before'),
     ]
     text += '\n\n' + _offer(state, options, 'Reply *more* for details, or a number:')
     if _loose_share(analyzer.get_frame()) > UNSORTED_HINT_SHARE:
@@ -340,11 +341,16 @@ def _follow_options(state: ChatState, question: str, text: str) -> str:
     if not re.match(r'You spent KES [\d,.]+ (?!on |matching )', text):
         return ''
     period = planner.period_words(question)
-    return '\n\n' + _offer(state, [
+    options = [
         ('By category', f'donut chart of my spending by category {period}'.strip()),
         ('Top people and places', f'top 5 places I spend on {period}'.strip()),
-        ('Compare with last month', 'compare this month with last month'),
-    ])
+    ]
+    offer_compare = 'compar' not in question.lower()
+    if offer_compare and 'week' in period:
+        options.append(('Compare with last week', 'compare this week with last week'))
+    elif offer_compare and 'month' in period:
+        options.append(('Compare with last month', 'compare this month with last month'))
+    return '\n\n' + _offer(state, options)
 
 
 def run(db, uid: str, row: Dict, text: str) -> Out:
@@ -352,15 +358,20 @@ def run(db, uid: str, row: Dict, text: str) -> Out:
     state = _state(uid)
     text = text.strip()
     lowered = text.lower().strip(' ?!.')
+    kept: List[str] = []
     if re.fullmatch(r'\d', lowered):
         if not 1 <= int(lowered) <= len(state.options):
             return Out(['I am not waiting for a number. Send *help* to see what you can ask.'])
         text = state.options[int(lowered) - 1]
+        if not text.startswith('sort:'):
+            kept = list(state.options)
     elif lowered in ('more', 'zaidi'):
         return Out([state.more or 'There is nothing more to show. Try *month* or *week* first.'])
 
     english = to_english(text)
     question = english or text
+    if question.lower().strip(' ?!.') == 'yesterday':
+        question = 'how much did I spend yesterday'
     question = planner.follow_up(state.question, question) or question
     state.more, state.options = '', []
     if len(question) < 2:
@@ -379,5 +390,7 @@ def run(db, uid: str, row: Dict, text: str) -> Out:
             out.replies[0] += options
     if reply is not None and english:
         out.replies[0] = to_swahili(reply)
+    if kept and not state.options:
+        state.options = kept
     db.count_question(uid, answered)
     return out

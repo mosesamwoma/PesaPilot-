@@ -9,7 +9,7 @@ import pandas as pd
 from src import fuliza as fuliza_tools, savings as savings_tools
 from src.frames import newest_balance
 from src.chat_common import CATEGORY_SYNONYMS
-from src.nlp_dates import Period, resolve_period
+from src.nlp_dates import Period, resolve_period, when_phrase
 from src.timeutil import now_nairobi, today_nairobi
 
 
@@ -368,7 +368,7 @@ def _fees_text(base: pd.DataFrame, frame: pd.DataFrame, label: str, q: str, n: O
     free = spend[spend['transaction_cost'] <= 0]
     total_fees = float(spend['transaction_cost'].sum())
     sent = float(spend['amount'].sum())
-    when = _when(label)
+    when = when_phrase(label)
     if _FREE_RE.search(q):
         share = len(free) / len(spend) * 100
         head = f'{len(free)} of your {len(spend)} payments {when} were free ({share:.0f}%). {len(charged)} were charged, costing {_kes(total_fees, True)} in all.'
@@ -501,14 +501,6 @@ def _period_label(period: Optional[Period], default: str) -> str:
     return period.label if period is not None else default
 
 
-def _when(label: str) -> str:
-    if label in ('today', 'yesterday', 'all time') or label.startswith(('this ', 'last week', 'last month', 'last year', 'last quarter')):
-        return 'across all time' if label == 'all time' else label
-    if label.startswith('last '):
-        return f'in the {label}'
-    return f'in {label}'
-
-
 def _tx(n: int) -> str:
     return '1 transaction' if n == 1 else f'{n} transactions'
 
@@ -533,22 +525,29 @@ def _display_name(df: pd.DataFrame, key: str) -> str:
     return str(names.mode().iloc[0]) if not names.empty else key.title()
 
 
-def _compare(frame: pd.DataFrame, q: str, direction: Optional[str], today: date) -> Optional[QAResult]:
+def _compare(frame: pd.DataFrame, q: str, direction: Optional[str], today: date, older: bool = False) -> Optional[QAResult]:
     spend_frame, _ = _direction_frame(frame, direction, 'out')
     if 'week' in q:
         cur_start = today - timedelta(days=today.weekday())
+        cur_end = today
+        cur_label, prev_label = 'this week', 'last week'
+        if older:
+            cur_start, cur_end = cur_start - timedelta(days=7), cur_start - timedelta(days=1)
+            cur_label, prev_label = 'last week', 'the week before'
         prev_start = cur_start - timedelta(days=7)
         prev_end = cur_start - timedelta(days=1)
-        cur_label, prev_label = 'this week', 'last week'
-        cur = _apply_period(spend_frame, Period(cur_start, today, cur_label))
-        prev = _apply_period(spend_frame, Period(prev_start, prev_end, prev_label))
     else:
         cur_start = today.replace(day=1)
+        cur_end = today
+        cur_label, prev_label = 'this month', 'last month'
+        if older:
+            cur_end = cur_start - timedelta(days=1)
+            cur_start = cur_end.replace(day=1)
+            cur_label, prev_label = 'last month', 'the month before'
         prev_end = cur_start - timedelta(days=1)
         prev_start = prev_end.replace(day=1)
-        cur_label, prev_label = 'this month', 'last month'
-        cur = _apply_period(spend_frame, Period(cur_start, today, cur_label))
-        prev = _apply_period(spend_frame, Period(prev_start, prev_end, prev_label))
+    cur = _apply_period(spend_frame, Period(cur_start, cur_end, cur_label))
+    prev = _apply_period(spend_frame, Period(prev_start, prev_end, prev_label))
     a, b = float(cur['amount'].sum()), float(prev['amount'].sum())
     verb = 'received' if direction == 'in' else 'spent'
     lines = [f'You {verb} {_kes(a)} {cur_label} ({_tx(len(cur))}) versus {_kes(b)} {prev_label} ({_tx(len(prev))}).']
@@ -674,7 +673,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         scoped_frame = _apply_period(frame, window)
         if _COUNT_RE.search(q) and not scoped_frame.empty:
             s = fuliza_tools.summarize(scoped_frame)
-            return QAResult(f"You used Fuliza {s['borrows']} time(s) {_when(window.label)}.", 'fuliza')
+            return QAResult(f"You used Fuliza {s['borrows']} time(s) {when_phrase(window.label)}.", 'fuliza')
         return QAResult(fuliza_tools.describe(scoped_frame, window.label, full=frame), 'fuliza')
 
     if _REFUND_RE.search(q):
@@ -720,7 +719,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             want_high = bool(_BIGGEST_RE.search(q)) and not _SMALLEST_RE.search(q)
             row = in_window.loc[in_window['balance'].idxmax() if want_high else in_window['balance'].idxmin()]
             word = 'highest' if want_high else 'lowest'
-            return QAResult(f'Your {word} M-Pesa balance {_when(window.label)} was {_kes(float(row["balance"]), True)} on {_fmt_when(row["timestamp"])}.', 'balance')
+            return QAResult(f'Your {word} M-Pesa balance {when_phrase(window.label)} was {_kes(float(row["balance"]), True)} on {_fmt_when(row["timestamp"])}.', 'balance')
         newest = newest_balance(frame)
         stamp, value = newest if newest else (pd.Timestamp(with_balance.sort_values('timestamp').iloc[-1]['timestamp']),
                                               float(with_balance.sort_values('timestamp').iloc[-1]['balance']))
@@ -729,8 +728,9 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     if _FLOW_RE.search(q) and not recipients and not category:
         return _net_text(frame, period, today)
 
-    if _COMPARE_RE.search(q) and ('month' in q or 'week' in q) and not re.search(r'\b(?:before|ago|previous)\b', q):
-        return _compare(frame, q, direction, today)
+    older = bool(re.search(r'\blast (?:week|month)\b', q) and re.search(r'\b(?:before|previous)\b', q))
+    if _COMPARE_RE.search(q) and ('month' in q or 'week' in q) and (older or not re.search(r'\b(?:before|ago|previous)\b', q)):
+        return _compare(frame, q, direction, today, older)
 
     if _BUSIEST_RE.search(q) and not _LAST_RE.search(q_intent):
         base, kind = _direction_frame(frame, direction, 'out')
@@ -843,12 +843,12 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         if _DISTINCT_RE.search(q):
             people = base['recipient_key'].nunique()
             word = 'received money from' if kind == 'in' else 'paid or sent money to'
-            return QAResult(f'You {word} {people} different {"person or place" if people == 1 else "people and places"} {_when(label)}.', 'count')
+            return QAResult(f'You {word} {people} different {"person or place" if people == 1 else "people and places"} {when_phrase(label)}.', 'count')
         noun = {'out': 'payments', 'in': 'incoming payments', 'any': 'transactions'}[kind]
         extra = f' {scope}' if scope else ''
         money = base[base['is_spend'] | base['is_income']] if kind == 'any' else base
         total = float(money['amount'].sum())
-        return QAResult(f'You made {len(base)} {noun}{extra} {_when(label)}, worth {_kes(total)} in total.', 'count')
+        return QAResult(f'You made {len(base)} {noun}{extra} {when_phrase(label)}, worth {_kes(total)} in total.', 'count')
 
     amount_list = (min_amount is not None or max_amount is not None) and bool(re.search(r'transactions?|payments?|transfers?', q)) and not _TOTAL_RE.search(q) and not _COUNT_RE.search(q)
     if wants_first or wants_last or wants_big or wants_small or (n and not _TOTAL_RE.search(q)) or amount_list or (
@@ -905,7 +905,7 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         verb = 'receive' if kind == 'in' else 'spend'
         unit_days, unit = (7, 'week') if re.search(r'\bweek', q) else ((30, 'month') if re.search(r'\bmonth', q) and not re.search(r'\bthis month|last month', q) else (1, 'day'))
         per_unit = total / days * unit_days
-        lead = _when(label)
+        lead = when_phrase(label)
         lead = lead[:1].upper() + lead[1:]
         return QAResult(
             f'{lead} you {verb} on average {_kes(per_unit)} per {unit} and {_kes(total / len(base))} per transaction '
@@ -942,9 +942,9 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
             if between and sent != got:
                 lines.append(f'Overall {"you have sent" if sent > got else "you have received"} {_kes(abs(sent - got))} more.')
         elif kind == 'in':
-            lines.append(f'You received {_kes(total)}{(" " + scope) if scope else ""} {_when(label)} ({_tx(len(base))}).')
+            lines.append(f'You received {_kes(total)}{(" " + scope) if scope else ""} {when_phrase(label)} ({_tx(len(base))}).')
         else:
-            lines.append(f'You spent {_kes(total)}{(" " + scope) if scope else ""} {_when(label)} ({_tx(len(base))}).')
+            lines.append(f'You spent {_kes(total)}{(" " + scope) if scope else ""} {when_phrase(label)} ({_tx(len(base))}).')
         if len(base) > 1 and kind != 'any':
             lines.append(f'Average {_kes(total / len(base))} per transaction, biggest {_kes(float(base["amount"].max()))}.')
         if not category and not recipients and kind == 'out' and base['merchant_category'].nunique() > 1:

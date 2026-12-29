@@ -35,6 +35,10 @@ export class OutboxPump {
     try {
       const items = await this.api.claimOutbox(this.batchSize);
       for (const item of items) {
+        if (item.replies.length === 0 && item.images.length === 0) {
+          await this.api.ackOutbox(item.id, true).catch((error: Error) => this.log(`outbox ${item.id} ack failed: ${error.message}`));
+          continue;
+        }
         await this.spacer.acquire();
         await this.wait(jitter(300, 1800, this.random));
         let delivered = false;

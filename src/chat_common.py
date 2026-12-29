@@ -540,7 +540,7 @@ def forecast_header(forecast_data: Dict, horizon: int) -> str:
     ]
     if confidence:
         backtest = (forecast_data.get('backtest') or {}).get('error_pct_7d')
-        note = f" (typical 7-day error {backtest:.0f}% in backtests)" if backtest is not None else ''
+        note = f" (tested on your past weeks, 7-day forecasts were off by {backtest:.0f}% on average)" if backtest is not None else ''
         lines.append(f"Confidence: {confidence}{note}")
     return "\n".join(lines) + "\n"
 

@@ -498,7 +498,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
 
     if row.get('is_admin') and _admin_command(stripped):
         return _gate(db, uid, row, 'admin:' + stripped[:200])
-    if lowered in ('help', '/help', '?', 'menu', 'commands') or to_english(lowered) == 'help':
+    if lowered in ('help', '/help', '?', 'menu', 'commands') or to_english(lowered) == 'help' or detect_intent(lowered)[0] == 'help':
         return [SHORT_HELP + ('\n\nSend *admin* for invites and users.' if row.get('is_admin') else '')]
     if lowered in ('all', 'help all', 'help full', '/help all'):
         first, heading, rest = help_text(dashboard=False).partition('**QUESTIONS**')
@@ -654,7 +654,7 @@ def _after_unlock(db, uid: str, command: str) -> Out:
         return Out(replies=['A phone was just linked to your account. If it was not yours, send *unlink* to remove it.'])
     row = db.get_user_row(uid)
     if row is None or row.get('status') != 'active' or not row.get('pin_verified'):
-        return Out(replies=['This chat is locked again. Please ask once more.'])
+        return Out(replies=[] if command == 'unlocked' else ['This chat is locked again. Please ask once more.'])
     return _normalize(_run_protected(db, uid, row, command))
 
 

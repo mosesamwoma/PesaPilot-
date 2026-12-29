@@ -40,6 +40,19 @@ def clean_text(value: Any, limit: int = 40) -> str:
     return (text[:limit - 1] + '…') if len(text) > limit else text
 
 
+def _name(value: Any, limit: int = 40) -> str:
+    text = clean_text(value, limit)
+    return text[:1].upper() + text[1:]
+
+
+_GROUP_NOUNS = {'merchant_category': 'categories', 'Category': 'categories', 'recipient': 'people and places',
+                'Recipient': 'people and places', 'type': 'types', 'Type': 'types'}
+
+
+def _groups(count: int, key: str) -> str:
+    return f"{count} {_GROUP_NOUNS.get(key, 'groups')}"
+
+
 def seaborn_rc(theme: dict) -> dict:
     return {
         'figure.facecolor': theme['bg'], 'axes.facecolor': theme['panel'], 'axes.edgecolor': theme['grid'],
@@ -207,8 +220,7 @@ def _share_headline(ctx: 'Ctx', name: Any, share: float) -> str:
         return ''
     verb = {'spending': 'took', 'income': 'brought in'}.get(ctx.spec.get('transaction_type'), 'made up')
     noun = {'spending': 'your spending', 'income': 'your income'}.get(ctx.spec.get('transaction_type'), 'the total')
-    label = clean_text(name, 24)
-    return f"{label.title() if ctx.key == 'merchant_category' else label} {verb} {share:.0f}% of {noun}"
+    return f"{_name(name, 24)} {verb} {share:.0f}% of {noun}"
 
 
 def render_bar(ctx: Ctx) -> Dict:
@@ -234,7 +246,7 @@ def render_bar(ctx: Ctx) -> Dict:
     ctx.style()
     name, value = series.index[0], float(series.iloc[0])
     share = f" ({value / total * 100:.0f}% of the total)" if ctx.metric != 'average' and total else ''
-    return _out(f"Top: {clean_text(name)} at {fmt_value(ctx.metric, value)}{share}, across {len(series)} groups.",
+    return _out(f"Top: {_name(name)} at {fmt_value(ctx.metric, value)}{share}, across {_groups(len(series), ctx.key)}.",
                 headline=_share_headline(ctx, name, value / total * 100) if total else '')
 
 
@@ -319,7 +331,7 @@ def render_pareto(ctx: Ctx) -> Dict:
     twin.grid(False)
     ctx.style()
     n80 = int((cum < 80).sum()) + 1
-    return _out(f"{n80} of {len(series)} groups make up 80% of the total; the biggest, {clean_text(series.index[0])}, "
+    return _out(f"{n80} of {_groups(len(series), ctx.key)} make up 80% of the total; the biggest, {_name(series.index[0])}, "
                 f"is {series.iloc[0] / series.sum() * 100:.0f}%.")
 
 
@@ -395,7 +407,7 @@ def render_waterfall(ctx: Ctx) -> Dict:
     ctx.ax.set_ylabel('KES')
     thousands(ctx.ax)
     ctx.style()
-    return _out(f"Of {fmt_value('amount', income)} received, {clean_text(top.index[0])} took "
+    return _out(f"Of {fmt_value('amount', income)} received, {_name(top.index[0])} took "
                 f"{fmt_value('amount', top.iloc[0])}; you ended {'with ' + fmt_value('amount', net) + ' left' if net >= 0 else fmt_value('amount', -net) + ' short'}.")
 
 
@@ -441,7 +453,7 @@ def render_pie(ctx: Ctx, donut: bool = False) -> Dict:
         ctx.ax.legend(wedges, labels, loc='upper center', bbox_to_anchor=(0.5, 0.0), ncol=3, frameon=False,
                       labelcolor=ctx.theme['text'], fontsize=8, columnspacing=1.0, handlelength=1.0)
     ctx.style(despine=False)
-    return _out(f"{clean_text(series.index[0])} is the largest share at {fmt_value(ctx.metric, series.iloc[0])} "
+    return _out(f"{_name(series.index[0])} is the largest share at {fmt_value(ctx.metric, series.iloc[0])} "
                 f"({series.iloc[0] / total * 100:.0f}%).",
                 headline=_share_headline(ctx, series.index[0], series.iloc[0] / total * 100))
 
@@ -503,7 +515,7 @@ def render_treemap(ctx: Ctx) -> Dict:
     ctx.ax.set_ylim(H, 0)
     ctx.ax.axis('off')
     ctx.style(despine=False)
-    return _out(f"{clean_text(series.index[0])} fills the largest block: {series.iloc[0] / total * 100:.0f}% of "
+    return _out(f"{_name(series.index[0])} fills the largest block: {series.iloc[0] / total * 100:.0f}% of "
                 f"{fmt_value(ctx.metric, total)}.")
 
 
@@ -560,7 +572,7 @@ def render_radar(ctx: Ctx) -> Dict:
     ax.grid(color=ctx.theme['grid'])
     ctx.style(ax, despine=False)
     top = series.idxmax()
-    return _out(f"{clean_text(top)} takes the biggest slice ({values.max():.0f}% of the total).")
+    return _out(f"{_name(top)} takes the biggest slice ({values.max():.0f}% of the total).")
 
 
 def render_stacked_bar(ctx: Ctx) -> Dict:
@@ -696,7 +708,7 @@ def render_kde(ctx: Ctx) -> Dict:
         sub, label, metric, order = _group_frame(ctx, 5, 8)
         sns.kdeplot(data=sub, x=metric, hue=label, hue_order=order, fill=True, common_norm=False, log_scale=True,
                     ax=ctx.ax, palette=palette(len(order)), alpha=0.28, linewidth=1.8, warn_singular=False)
-        hue_note = f" compared across {len(order)} groups"
+        hue_note = f" compared across {_groups(len(order), label)}"
     ctx.ax.set_xlabel(f"{ctx.metric_label} (log scale)")
     ctx.ax.set_ylabel('Density')
     _log_ticks(ctx.ax, 'x')
@@ -760,7 +772,7 @@ def _spread_chart(ctx: Ctx, kind: str) -> Dict:
     plt.setp(ctx.ax.get_xticklabels(), rotation=35, ha='right')
     ctx.style()
     spread = sub.groupby(label)[metric].std().idxmax()
-    return _out(f"{len(order)} groups compared; {spread} shows the widest spread in {ctx.metric_label.split(' (')[0].lower()}.")
+    return _out(f"{_groups(len(order), label)} compared; {_name(spread)} shows the widest spread in {ctx.metric_label.split(' (')[0].lower()}.")
 
 
 def render_box(ctx: Ctx) -> Dict:
@@ -978,7 +990,7 @@ def render_correlation(ctx: Ctx) -> Dict:
     pairs = corr.where(~np.eye(len(corr), dtype=bool)).stack()
     pairs = pairs[[a < b for a, b in pairs.index]].sort_values(ascending=False)
     a, b = pairs.index[0]
-    return _out(f"{clean_text(a)} and {clean_text(b)} tend to rise on the same days (correlation {pairs.iloc[0]:.2f}).")
+    return _out(f"{_name(a)} and {clean_text(b)} tend to rise on the same days (correlation {pairs.iloc[0]:.2f}).")
 
 
 def render_cluster(ctx: Ctx) -> Dict:
@@ -1038,7 +1050,7 @@ def render_line(ctx: Ctx, area: bool = False) -> Dict:
         _legend_outside(ctx.ax, ctx.theme)
         ctx.ax.set_ylabel(f"{ctx.metric_label} per {_bucket_label(rule)}")
         leader = long.groupby(key)['value'].sum().idxmax()
-        summary = f"{clean_text(leader)} leads across {long[key].nunique()} groups, shown per {_bucket_label(rule)}."
+        summary = f"{_name(leader)} leads across {_groups(long[key].nunique(), key)}, shown per {_bucket_label(rule)}."
     else:
         rule = {'week': 'W-SUN', 'month': 'MS'}.get(key, 'D')
         if metric == 'average':
@@ -1110,8 +1122,9 @@ def render_rolling(ctx: Ctx) -> Dict:
     ctx.style()
     now, before = float(ma30.dropna().iloc[-1]), float(ma30.dropna().iloc[max(-len(ma30.dropna()), -31)])
     change = (now - before) / before * 100 if before > 0 else 0.0
-    return _out(f"30-day average is {fmt_value(ctx.metric, now)}/day, {'up' if change >= 0 else 'down'} {abs(change):.0f}% from a month earlier; "
-                f"spikes are the labelled days.")
+    week = float(ma7.dropna().iloc[-1])
+    return _out(f"7-day average is {fmt_value(ctx.metric, week)}/day and 30-day average {fmt_value(ctx.metric, now)}/day, "
+                f"{'up' if change >= 0 else 'down'} {abs(change):.0f}% from a month earlier; spikes are the labelled days.")
 
 
 def render_cumulative(ctx: Ctx) -> Dict:

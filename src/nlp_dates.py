@@ -95,6 +95,15 @@ def _recent_month_year(month: int, today: date) -> int:
     return today.year if month <= today.month else today.year - 1
 
 
+def _open_ended(q: str, position: int, start: date, end: date, today: date) -> Optional[Period]:
+    before = q[:position].rstrip()
+    if re.search(r'\b(?:since|from|after)$', before):
+        return Period(start, today, _label(start, None))
+    if re.search(r'\b(?:until|till|up to)$', before):
+        return Period(None, end, _label(None, end))
+    return None
+
+
 def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
     q = (text or '').lower()
     if not q.strip():
@@ -174,7 +183,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
         if single and single > today and not year_text:
             single = _safe_date(year - 1, month, day)
         if single:
-            return Period(single, single, _label(single, single))
+            return _open_ended(q, m.start(), single, single, today) or Period(single, single, _label(single, single))
 
     m = _LAST_WEEKDAY_RE.search(q)
     if m:
@@ -271,7 +280,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
     if m and not (m[1] == 'may' and not _MAY_CONTEXT_RE.search(q)):
         month, year = MONTH_NUMBERS[m[1]], int(m[2])
         start, end = _month_bounds(year, month)
-        return Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))
+        return _open_ended(q, m.start(), start, end, today) or Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))
 
     m = _MONTH_NAME_RE.search(q)
     if m:
@@ -280,7 +289,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
             month = MONTH_NUMBERS[name]
             year = _recent_month_year(month, today)
             start, end = _month_bounds(year, month)
-            return Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))
+            return _open_ended(q, m.start(), start, end, today) or Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))
 
     m = _YEAR_RE.search(q)
     if m:
@@ -290,3 +299,19 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
             return Period(date(year, 1, 1), min(end, today) if end > today else end, str(year))
 
     return None
+
+
+def when_phrase(label: str) -> str:
+    if label.startswith('in '):
+        return label
+    if re.fullmatch(r'(?:[A-Z][a-z]+ )?\d{2} [A-Z][a-z]{2} \d{4}', label):
+        return f'on {label}'
+    if re.fullmatch(r'\d{2} [A-Z][a-z]{2} \d{4} to \d{2} [A-Z][a-z]{2} \d{4}', label):
+        return f'from {label}'
+    if label.startswith(('since ', 'until ')):
+        return label
+    if label in ('today', 'yesterday', 'all time') or label.startswith(('this ', 'last week', 'last month', 'last year', 'last quarter')):
+        return 'across all time' if label == 'all time' else label
+    if label.startswith('last '):
+        return f'in the {label}'
+    return f'in {label}'
