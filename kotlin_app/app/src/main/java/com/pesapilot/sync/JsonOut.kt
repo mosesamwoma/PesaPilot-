@@ -35,6 +35,6 @@ object JsonOut {
         return out.toString()
     }
 
-    fun link(code: String, deviceName: String): String =
-        "{\"code\":" + quote(code) + ",\"device_name\":" + quote(deviceName) + "}"
+    fun fields(vararg values: Pair<String, String>): String =
+        values.joinToString(",", "{", "}") { (name, value) -> quote(name) + ":" + quote(value) }
 }

@@ -103,7 +103,7 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 > The currently released APK sends to the maintainer's PesaPilot- server. CSV export works without a server. To use your own server, build the PesaPilot- Android app from this repository with your server URL configured; see [the build instructions](#build).
 
-A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN on a private web page. The PIN is never typed in WhatsApp: every answer about money needs it, one PIN opens the chat for 15 minutes, and the answer then arrives in the chat by itself. They install PesaPilot-, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
+A person registers on WhatsApp with an invite code, accepts the consent text and gets a one-time code. They install PesaPilot-, enter the code in the app and choose a PIN there. The PIN is never typed in WhatsApp and there is no web page: every answer about money needs it, the user taps **Unlock WhatsApp chat** in the app, one PIN opens the chat for 15 minutes, and the answer then arrives in the chat by itself. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
 ```mermaid
 flowchart LR
@@ -119,8 +119,8 @@ flowchart LR
 | Service | Role |
 | --- | --- |
 | `bot` | Holds the WhatsApp session, forwards direct messages, sends replies and charts. Never touches the database. |
-| `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. |
-| `api` | The only public service, behind nginx: phone sync, the PIN page, one-time account links and account sessions. |
+| `core` | Private API for the bot: registration, commands, admin tools, questions, charts. Not reachable from the internet. |
+| `api` | The only public service, behind nginx: phone sync, PIN checks from the app, one-time account links and account sessions. |
 | `worker` | Saves synced messages, queues summaries, budget alerts, payment reminders and cash questions, purges expired data. |
 | `migrate` | Creates roles and schema, seeds secrets, runs the admin tool. |
 
@@ -147,8 +147,29 @@ flowchart LR
 | `what should I categorize` | The unsorted recipients worth fixing first |
 | `anomalies` | Unusual transactions |
 | `dashboard` | Private one-time link to paste into the app's Account tab (download or delete your data) |
-| `pin`, `delete`, `help`, `help all` | Change PIN, erase everything, short and full list |
+| `pin`, `delete`, `help`, `help all` | How to change the PIN, erase everything, short and full list |
 | anything else | A question. Charts arrive as images. |
+
+### Admin on WhatsApp
+
+An administrator manages people from their own chat, after their PIN. Nobody else sees these commands or gets a hint that they exist, and the database checks the admin right again on every call. Make the first administrator once on the server:
+
+```bash
+docker compose run --rm migrate python scripts/admin.py users
+docker compose run --rm migrate python scripts/admin.py make-admin --user <first 8 characters of the id>
+```
+
+| Send | Result |
+| --- | --- |
+| `admin` | The list of admin commands |
+| `invite Kelvin`, `invite Church group x10 30d` | An invite code with a note, optionally for several people and a number of days |
+| `invites`, `revoke a1b2c3`, `revoke all` | Open codes, and cancelling them |
+| `users`, `users Kelvin` | Who has joined, with phones, transaction counts and last activity. Never amounts or names from their messages |
+| `note a1b2c3 Kelvin, shop owner` | Change the note on a user |
+| `reset pin a1b2c3` | The user chooses a new PIN in the app |
+| `usage` | Active users, questions and unanswered questions |
+
+`make-admin --user <id> --remove` takes the right away.
 
 ---
 
@@ -272,7 +293,7 @@ Any single layer can fail, so each one limits what the next has to trust.
 
 - **Your computer.** The dashboard reads local files only (the one thing that can leave is a question's text if you set `GROQ_API_KEY`), refuses to run on a server, locks out repeated wrong passwords and writes its state files with owner-only permissions. CSV loading caps file size and count, ignores symlinks that point outside the folder and treats every field as untrusted text.
 - **The phone.** PesaPilot- stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. Backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas.
-- **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused. The PIN is entered on an HTTPS page through a one-time link, never in the chat.
+- **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused. The PIN is entered in the Android app, never in the chat or a browser. Linking a phone needs both a one-time code and the PIN. The bot's database role can neither read nor change a PIN.
 - **Isolation.** PostgreSQL row-level security separates every user. API and worker roles are not owners and cannot bypass it. Sensitive operations are `SECURITY DEFINER` functions with a pinned `search_path`.
 - **Questions to SQL.** Generated SQL runs at temperature zero through a pattern allow list, read-only, with a timeout, as a role that reads two tables under row-level security. The offline dashboard never runs generated SQL.
 - **Network.** Only nginx is public. `core` and `worker` publish nothing. Bodies are capped, hosts allow-listed, and rate limits apply per user and per address.
@@ -346,8 +367,8 @@ Open the **Account** tab, send `dashboard` to PesaPilot- on WhatsApp, copy the p
 
 A new user first registers with PesaPilot- on WhatsApp (invite code, consent, PIN). Then:
 
-1. Send `link` on WhatsApp and enter your PIN on the page it opens. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
-2. Type it into PesaPilot- and tap **Link this phone**.
+1. Send `link` on WhatsApp (new users get the code right after consenting). You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
+2. Type it into PesaPilot-, tap **Link this phone**, then enter your PIN, or choose one if you are new.
 3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp. Tap **Download my data (JSON)** to save everything PesaPilot- stores about you: transactions, budgets and settings.
 
 #### Why syncing no longer needs a tap
@@ -401,7 +422,7 @@ cd kotlin_app
 ./gradlew :app:installDebug
 ```
 
-The debug APK at `kotlin_app/app/build/outputs/apk/debug/app-debug.apk` is for testing only; do not upload it as the official release. With signing configured, `./gradlew :app:assembleRelease` creates the signed, versioned APK `kotlin_app/app/build/outputs/official/PesaPilot-1.0.1.apk`. Without `kotlin_app/keystore.properties`, Gradle creates an unsigned APK instead; do not distribute it.
+The debug APK at `kotlin_app/app/build/outputs/apk/debug/app-debug.apk` is for testing only; do not upload it as the official release. With signing configured, `./gradlew :app:assembleRelease` creates the signed, versioned APK `kotlin_app/app/build/outputs/official/PesaPilot-1.0.2.apk`. Without `kotlin_app/keystore.properties`, Gradle creates an unsigned APK instead; do not distribute it.
 
 ### A release APK for other people
 
@@ -429,7 +450,7 @@ Create a keystore and keep it safe. The same keystore is required for every futu
 - Permissions: `RECEIVE_SMS` and `READ_SMS`, `INTERNET` and `ACCESS_NETWORK_STATE`, plus `RECEIVE_BOOT_COMPLETED` (restart the schedule) and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (the background-running button). No contacts, location, storage or notification permissions. The CSV is written through Android's save-file picker, so the app has no storage access.
 - Messages from other senders are dropped in memory. The sender must be exactly `MPESA` or `M-PESA`.
 - The local queue is encrypted with a key held in the Android Keystore. The device key is stored encrypted. Backups and device transfer are off, and the app trusts only the system certificate store (no user-added certificates, no cleartext).
-- A device key can add M-Pesa messages, read its own sync status and download its own account data (5 downloads an hour). It cannot delete data or change settings. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
+- A device key can add M-Pesa messages, read its own sync status and download its own account data (5 downloads an hour). It can also submit the PIN, with a lockout after 5 wrong attempts. It cannot delete data or change settings. If the phone is lost, send `unlink` on WhatsApp and it stops working at once.
 - Traffic is HTTPS only, redirects are not followed, and replies are size-limited. The data download is streamed to the file and capped at 128 MB.
 - In the CSV, any field that starts with `=`, `+`, `-`, `@` or a control character gets a leading apostrophe so a spreadsheet cannot run it as a formula.
 - Anyone can send an SMS that looks like M-Pesa, so the server cannot prove a message is genuine. The effect is limited to that user's own numbers.
@@ -443,7 +464,7 @@ cd kotlin_app
 ./gradlew :app:assembleRelease
 ```
 
-The signed APK appears at `kotlin_app/app/build/outputs/official/PesaPilot-1.0.1.apk`. Never commit the keystore or `kotlin_app/keystore.properties`.
+The signed APK appears at `kotlin_app/app/build/outputs/official/PesaPilot-1.0.2.apk`. Never commit the keystore or `kotlin_app/keystore.properties`.
 
 ### Testing
 

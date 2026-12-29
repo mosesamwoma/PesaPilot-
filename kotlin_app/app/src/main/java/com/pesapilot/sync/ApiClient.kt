@@ -17,8 +17,17 @@ class ApiClient(
 
     val isSecure: Boolean get() = baseUrl.startsWith("https://")
 
-    fun link(code: String, deviceName: String): ApiResult =
-        request("POST", "/v1/device/link", null, JsonOut.link(code, deviceName))
+    fun checkCode(code: String): ApiResult =
+        request("POST", "/v1/device/link/check", null, JsonOut.fields("code" to code))
+
+    fun link(code: String, deviceName: String, pin: String): ApiResult =
+        request("POST", "/v1/device/link", null, JsonOut.fields("code" to code, "device_name" to deviceName, "pin" to pin))
+
+    fun status(deviceKey: String): ApiResult =
+        request("GET", "/v1/device/status", deviceKey, null)
+
+    fun pin(deviceKey: String, pin: String, newPin: String): ApiResult =
+        request("POST", "/v1/device/pin", deviceKey, JsonOut.fields("pin" to pin, "new_pin" to newPin))
 
     fun send(deviceKey: String, json: String): ApiResult =
         request("POST", "/v1/device/messages", deviceKey, json)

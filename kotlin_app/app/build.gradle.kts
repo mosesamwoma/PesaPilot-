@@ -13,7 +13,7 @@ if (keystorePropertiesFile.exists()) {
 
 val serverUrl: String = (project.findProperty("pesapilotUrl") as String?) ?: "https://pesapilot.duckdns.org"
 val whatsappNumber: String = ((project.findProperty("pesapilotWhatsapp") as String?) ?: "").filter { it.isDigit() }
-val appVersionName = "1.0.1"
+val appVersionName = "1.0.2"
 
 android {
     namespace = "com.pesapilot.sync"
@@ -23,7 +23,7 @@ android {
         applicationId = "com.pesapilot.sync"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = appVersionName
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.trimEnd('/')}\"")
         buildConfigField("String", "WHATSAPP_NUMBER", "\"$whatsappNumber\"")

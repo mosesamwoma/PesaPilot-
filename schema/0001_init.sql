@@ -32,6 +32,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS private_summaries boolean NOT NULL DE
 ALTER TABLE users ADD COLUMN IF NOT EXISTS reminders boolean NOT NULL DEFAULT true;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS business_mode boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS note text CHECK (char_length(note) <= 60);
 CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at);
 
 CREATE TABLE IF NOT EXISTS user_identities (
@@ -49,8 +51,8 @@ CREATE TABLE IF NOT EXISTS link_tokens (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE link_tokens DROP CONSTRAINT IF EXISTS link_tokens_purpose_check;
-ALTER TABLE link_tokens ADD CONSTRAINT link_tokens_purpose_check
-    CHECK (purpose IN ('upload', 'dashboard', 'pin', 'setpin'));
+DELETE FROM link_tokens WHERE purpose NOT IN ('upload', 'dashboard');
+ALTER TABLE link_tokens ADD CONSTRAINT link_tokens_purpose_check CHECK (purpose IN ('upload', 'dashboard'));
 CREATE INDEX IF NOT EXISTS idx_link_tokens_user ON link_tokens(user_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -398,6 +400,7 @@ DECLARE
     v_user uuid;
     v_hash bytea;
     v_ok boolean;
+    v_note text;
 BEGIN
     IF p_hashes IS NULL OR cardinality(p_hashes) NOT BETWEEN 1 AND 4 THEN
         RAISE EXCEPTION 'invalid identity set';
@@ -423,13 +426,13 @@ BEGIN
     v_hash := digest(convert_to(upper(p_code), 'UTF8'), 'sha256');
     UPDATE join_codes SET uses = uses + 1
      WHERE code_hash = v_hash AND expires_at > now() AND uses < max_uses
-    RETURNING true INTO v_ok;
+    RETURNING true, label INTO v_ok, v_note;
     IF v_ok IS NOT TRUE THEN
         RETURN QUERY SELECT NULL::uuid, 'code_invalid'::text;
         RETURN;
     END IF;
-    INSERT INTO users (wa_jid_enc, last_seen_at, pending_command, pending_command_expires)
-        VALUES (p_jid_enc, now(), 'consent', now() + interval '7 days') RETURNING id INTO v_user;
+    INSERT INTO users (wa_jid_enc, last_seen_at, pending_command, pending_command_expires, note)
+        VALUES (p_jid_enc, now(), 'consent', now() + interval '7 days', v_note) RETURNING id INTO v_user;
     INSERT INTO user_identities (wa_hash, user_id) SELECT h, v_user FROM unnest(p_hashes) AS h
         ON CONFLICT (wa_hash) DO NOTHING;
     RETURN QUERY SELECT v_user, 'created'::text;
@@ -474,17 +477,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
-    RETURNS text
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN apply_pin_attempt(p_user, p_success, p_lock_seconds, p_extend);
-END;
-$$;
+DROP FUNCTION IF EXISTS pin_attempt(uuid, boolean, integer, boolean);
 
 CREATE OR REPLACE FUNCTION consume_llm_quota(p_user uuid, p_limit integer) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
@@ -516,13 +509,13 @@ BEGIN
     IF p_ttl_seconds < 60 OR p_ttl_seconds > 3600 THEN
         RAISE EXCEPTION 'invalid ttl';
     END IF;
-    IF p_purpose NOT IN ('upload', 'dashboard', 'pin', 'setpin') THEN
+    IF p_purpose NOT IN ('upload', 'dashboard') THEN
         RAISE EXCEPTION 'invalid purpose';
     END IF;
     IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
         RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
     END IF;
-    PERFORM 1 FROM users WHERE id = p_user AND (status = 'active' OR p_purpose = 'setpin') FOR UPDATE;
+    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'inactive';
     END IF;
@@ -565,81 +558,9 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION pin_page(p_hash bytea) RETURNS TABLE (out_purpose text, out_pin_hash text)
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-    SELECT lt.purpose, CASE WHEN lt.purpose = 'pin' THEN u.pin_hash END
-      FROM link_tokens lt JOIN users u ON u.id = lt.user_id
-     WHERE lt.token_hash = p_hash AND lt.purpose IN ('pin', 'setpin')
-       AND lt.used_at IS NULL AND lt.expires_at > now()
-       AND (u.status = 'active' OR lt.purpose = 'setpin')
-$$;
-
-CREATE OR REPLACE FUNCTION pin_page_unlock(p_hash bytea, p_success boolean) RETURNS text
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_user uuid;
-    v_command text;
-    v_result text;
-BEGIN
-    SELECT user_id INTO v_user FROM link_tokens
-     WHERE token_hash = p_hash AND purpose = 'pin' AND used_at IS NULL AND expires_at > now() FOR UPDATE;
-    IF v_user IS NULL THEN
-        RETURN 'invalid';
-    END IF;
-    v_result := apply_pin_attempt(v_user, p_success, 900, true);
-    IF v_result <> 'wrong' THEN
-        UPDATE link_tokens SET used_at = now() WHERE token_hash = p_hash;
-    END IF;
-    IF v_result = 'ok' THEN
-        SELECT substr(pending_command, 6) INTO v_command FROM users
-         WHERE id = v_user AND pending_command LIKE 'auth:%' AND pending_command_expires > now();
-        UPDATE users SET pending_command = NULL, pending_command_expires = NULL
-         WHERE id = v_user AND pending_command LIKE 'auth:%';
-        INSERT INTO outbox (user_id, kind, body, dedupe_key)
-            VALUES (v_user, 'unlocked', coalesce(nullif(v_command, ''), 'unlocked'), 'unlocked:' || encode(p_hash, 'hex'))
-            ON CONFLICT (user_id, dedupe_key) DO NOTHING;
-    END IF;
-    RETURN v_result;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION pin_page_set(p_hash bytea, p_pin_hash text) RETURNS text
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_user uuid;
-    v_status text;
-    v_pending text;
-    v_body text;
-BEGIN
-    SELECT user_id INTO v_user FROM link_tokens
-     WHERE token_hash = p_hash AND purpose = 'setpin' AND used_at IS NULL AND expires_at > now() FOR UPDATE;
-    IF v_user IS NULL THEN
-        RETURN 'invalid';
-    END IF;
-    UPDATE link_tokens SET used_at = now() WHERE token_hash = p_hash;
-    SELECT status, CASE WHEN pending_command_expires > now() THEN pending_command END INTO v_status, v_pending
-      FROM users WHERE id = v_user FOR UPDATE;
-    IF v_status = 'pending_consent' AND v_pending = 'pin' THEN
-        v_body := 'welcome';
-    ELSIF v_status = 'active' AND v_pending IN ('newpin', 'resetpin') THEN
-        v_body := 'pin_saved';
-    ELSE
-        RETURN 'invalid';
-    END IF;
-    UPDATE users
-       SET status = 'active', pin_hash = p_pin_hash, consent_at = coalesce(consent_at, now()),
-           pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL,
-           pending_command = NULL, pending_command_expires = NULL
-     WHERE id = v_user;
-    INSERT INTO outbox (user_id, kind, body, dedupe_key)
-        VALUES (v_user, 'unlocked', v_body, 'pinset:' || encode(p_hash, 'hex'))
-        ON CONFLICT (user_id, dedupe_key) DO NOTHING;
-    RETURN 'ok';
-END;
-$$;
+DROP FUNCTION IF EXISTS pin_page(bytea);
+DROP FUNCTION IF EXISTS pin_page_unlock(bytea, boolean);
+DROP FUNCTION IF EXISTS pin_page_set(bytea, text);
 
 CREATE OR REPLACE FUNCTION lock_user(p_user uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
@@ -917,7 +838,7 @@ BEGIN
     IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
         RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
     END IF;
-    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
+    PERFORM 1 FROM users WHERE id = p_user AND (status = 'active' OR consent_at IS NOT NULL) FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'inactive';
     END IF;
@@ -932,38 +853,255 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION redeem_device_code(p_code_hash bytea, p_key_hash bytea, p_label text)
+CREATE OR REPLACE FUNCTION needs_new_pin(u users) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = app, pg_catalog, pg_temp
+AS $$
+    SELECT CASE WHEN u.status = 'active'
+                THEN coalesce(u.pending_command = 'resetpin' AND u.pending_command_expires > now(), false)
+                ELSE u.consent_at IS NOT NULL END
+$$;
+
+CREATE OR REPLACE FUNCTION queue_unlocked(p_user uuid, p_body text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    INSERT INTO outbox (user_id, kind, body, dedupe_key)
+        VALUES (p_user, 'unlocked', p_body, 'unlocked:' || gen_random_uuid());
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION take_locked_command(p_user uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_command text;
+BEGIN
+    SELECT substr(pending_command, 6) INTO v_command FROM users
+     WHERE id = p_user AND pending_command LIKE 'auth:%' AND pending_command_expires > now();
+    UPDATE users SET pending_command = NULL, pending_command_expires = NULL
+     WHERE id = p_user AND pending_command LIKE 'auth:%';
+    RETURN nullif(v_command, '');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION store_pin(p_user uuid, p_pin_hash text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_pin_hash IS NULL OR p_pin_hash = '' THEN
+        RAISE EXCEPTION 'missing pin';
+    END IF;
+    PERFORM queue_unlocked(p_user, (SELECT CASE WHEN status = 'active' THEN 'pin_saved' ELSE 'welcome' END
+                                      FROM users WHERE id = p_user));
+    UPDATE users
+       SET status = 'active', pin_hash = p_pin_hash, pin_failed_count = 0, pin_locked_until = NULL,
+           pin_verified_until = NULL, pending_command = NULL, pending_command_expires = NULL
+     WHERE id = p_user;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION device_code_info(p_code_hash bytea) RETURNS TABLE (out_new_pin boolean, out_pin_hash text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+    SELECT needs_new_pin(u), u.pin_hash FROM device_codes c JOIN users u ON u.id = c.user_id
+     WHERE c.code_hash = p_code_hash AND c.used_at IS NULL AND c.expires_at > now()
+       AND (u.status = 'active' OR u.consent_at IS NOT NULL)
+$$;
+
+DROP FUNCTION IF EXISTS redeem_device_code(bytea, bytea, text);
+CREATE OR REPLACE FUNCTION redeem_device_code(p_code_hash bytea, p_key_hash bytea, p_label text, p_success boolean, p_new_pin_hash text)
     RETURNS TABLE (out_device_id uuid, out_user_id uuid, out_outcome text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 DECLARE
-    v_user uuid;
+    v_user users;
     v_id uuid;
-    v_label text;
+    v_result text;
 BEGIN
-    SELECT c.user_id INTO v_user FROM device_codes c
+    SELECT u.* INTO v_user FROM device_codes c JOIN users u ON u.id = c.user_id
      WHERE c.code_hash = p_code_hash AND c.used_at IS NULL AND c.expires_at > now()
-     FOR UPDATE;
-    IF NOT FOUND THEN
+       FOR UPDATE;
+    IF NOT FOUND OR (v_user.status <> 'active' AND v_user.consent_at IS NULL)
+       OR needs_new_pin(v_user) <> (p_new_pin_hash IS NOT NULL) THEN
         RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'invalid'::text;
         RETURN;
     END IF;
-    UPDATE device_codes SET used_at = now() WHERE code_hash = p_code_hash;
-    PERFORM 1 FROM users WHERE id = v_user AND status = 'active' FOR UPDATE;
-    IF NOT FOUND THEN
-        RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'invalid'::text;
-        RETURN;
-    END IF;
-    IF (SELECT count(*) FROM devices WHERE user_id = v_user AND revoked_at IS NULL) >= 5 THEN
+    IF (SELECT count(*) FROM devices WHERE user_id = v_user.id AND revoked_at IS NULL) >= 5 THEN
         RETURN QUERY SELECT NULL::uuid, NULL::uuid, 'limit'::text;
         RETURN;
     END IF;
-    v_label := left(btrim(coalesce(p_label, '')), 60);
-    IF v_label = '' THEN
-        v_label := 'Phone';
+    IF p_new_pin_hash IS NOT NULL THEN
+        PERFORM store_pin(v_user.id, p_new_pin_hash);
+    ELSE
+        v_result := apply_pin_attempt(v_user.id, p_success, 900, true);
+        IF v_result <> 'ok' THEN
+            RETURN QUERY SELECT NULL::uuid, v_user.id, v_result;
+            RETURN;
+        END IF;
+        PERFORM queue_unlocked(v_user.id, 'linked');
+        v_result := take_locked_command(v_user.id);
+        IF v_result IS NOT NULL THEN
+            PERFORM queue_unlocked(v_user.id, v_result);
+        END IF;
     END IF;
-    INSERT INTO devices (user_id, label, key_hash) VALUES (v_user, v_label, p_key_hash) RETURNING id INTO v_id;
-    RETURN QUERY SELECT v_id, v_user, 'ok'::text;
+    UPDATE device_codes SET used_at = now() WHERE code_hash = p_code_hash;
+    INSERT INTO devices (user_id, label, key_hash)
+        VALUES (v_user.id, coalesce(nullif(left(btrim(p_label), 60), ''), 'Phone'), p_key_hash) RETURNING id INTO v_id;
+    RETURN QUERY SELECT v_id, v_user.id, 'ok'::text;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION device_pin_info(p_key_hash bytea) RETURNS TABLE (out_new_pin boolean, out_pin_hash text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+    SELECT needs_new_pin(u), u.pin_hash FROM devices d JOIN users u ON u.id = d.user_id
+     WHERE d.key_hash = p_key_hash AND d.revoked_at IS NULL AND u.status = 'active'
+$$;
+
+CREATE OR REPLACE FUNCTION device_pin(p_key_hash bytea, p_success boolean, p_new_pin_hash text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_user users;
+    v_result text;
+BEGIN
+    SELECT u.* INTO v_user FROM devices d JOIN users u ON u.id = d.user_id
+     WHERE d.key_hash = p_key_hash AND d.revoked_at IS NULL AND u.status = 'active' FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'invalid';
+    END IF;
+    IF needs_new_pin(v_user) THEN
+        IF p_new_pin_hash IS NULL THEN
+            RETURN 'new_pin';
+        END IF;
+    ELSE
+        v_result := apply_pin_attempt(v_user.id, p_success, 900, p_new_pin_hash IS NULL);
+        IF v_result <> 'ok' THEN
+            RETURN v_result;
+        END IF;
+    END IF;
+    IF p_new_pin_hash IS NULL THEN
+        PERFORM queue_unlocked(v_user.id, coalesce(take_locked_command(v_user.id), 'unlocked'));
+    ELSE
+        PERFORM store_pin(v_user.id, p_new_pin_hash);
+    END IF;
+    RETURN 'ok';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION reset_user_pin(p_user uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    UPDATE users SET pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL,
+           pending_command = 'resetpin', pending_command_expires = now() + interval '7 days'
+     WHERE id = p_user AND status = 'active';
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    INSERT INTO outbox (user_id, kind, body, dedupe_key)
+        VALUES (p_user, 'pin_reset', 'Your PIN was reset by the administrator. Open the PesaPilot- app, go to Account and tap Change PIN to choose a new one. If the app is not linked, send *link* here first.',
+                'pinreset:' || gen_random_uuid());
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION require_admin(p_admin uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_admin IS NULL OR p_admin IS DISTINCT FROM current_user_id() OR NOT EXISTS (
+        SELECT 1 FROM users WHERE id = p_admin AND is_admin AND status = 'active' AND pin_verified_until > now()) THEN
+        RAISE EXCEPTION 'administrator access required' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_invite(p_admin uuid, p_hash bytea, p_note text, p_uses integer, p_days integer) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    PERFORM require_admin(p_admin);
+    IF p_uses NOT BETWEEN 1 AND 100 OR p_days NOT BETWEEN 1 AND 90 THEN
+        RAISE EXCEPTION 'invalid invite';
+    END IF;
+    INSERT INTO join_codes (code_hash, label, max_uses, expires_at)
+        VALUES (p_hash, nullif(p_note, ''), p_uses, now() + make_interval(days => p_days));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_invites(p_admin uuid)
+    RETURNS TABLE (out_id text, out_note text, out_uses integer, out_max_uses integer, out_expires_at timestamptz)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    PERFORM require_admin(p_admin);
+    RETURN QUERY SELECT left(encode(j.code_hash, 'hex'), 6), j.label, j.uses, j.max_uses, j.expires_at
+      FROM join_codes j WHERE j.expires_at > now() AND j.uses < j.max_uses ORDER BY j.created_at DESC LIMIT 50;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_revoke_invites(p_admin uuid, p_id text) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_count integer;
+BEGIN
+    PERFORM require_admin(p_admin);
+    DELETE FROM join_codes WHERE expires_at > now() AND uses < max_uses
+       AND (p_id = 'all' OR left(encode(code_hash, 'hex'), 6) = p_id);
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_users(p_admin uuid, p_search text)
+    RETURNS TABLE (out_id uuid, out_note text, out_status text, out_is_admin boolean, out_created_at timestamptz,
+                   out_last_seen_at timestamptz, out_phones bigint, out_transactions bigint, out_total bigint)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    PERFORM require_admin(p_admin);
+    RETURN QUERY SELECT u.id, u.note, u.status, u.is_admin, u.created_at, u.last_seen_at,
+           (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL),
+           (SELECT count(*) FROM transactions t WHERE t.user_id = u.id), count(*) OVER ()
+      FROM users u
+     WHERE p_search = '' OR starts_with(u.id::text, lower(p_search)) OR strpos(lower(u.note), lower(p_search)) > 0
+     ORDER BY u.last_seen_at DESC NULLS LAST, u.id LIMIT 20;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_note(p_admin uuid, p_user uuid, p_note text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    PERFORM require_admin(p_admin);
+    UPDATE users SET note = nullif(p_note, '') WHERE id = p_user;
+    RETURN FOUND;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_reset_pin(p_admin uuid, p_user uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    PERFORM require_admin(p_admin);
+    RETURN p_user <> p_admin AND reset_user_pin(p_user);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_usage(p_admin uuid)
+    RETURNS TABLE (out_users bigint, out_today bigint, out_week bigint, out_month bigint, out_questions bigint, out_unanswered bigint)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_today date := (now() AT TIME ZONE 'Africa/Nairobi')::date;
+BEGIN
+    PERFORM require_admin(p_admin);
+    RETURN QUERY SELECT (SELECT count(*) FROM users WHERE status = 'active'),
+           count(DISTINCT user_id) FILTER (WHERE day = v_today), count(DISTINCT user_id) FILTER (WHERE day > v_today - 7),
+           count(DISTINCT user_id), coalesce(sum(questions), 0)::bigint, coalesce(sum(unanswered), 0)::bigint
+      FROM usage_daily WHERE day > v_today - 30;
 END;
 $$;
 
@@ -1235,19 +1373,19 @@ DROP FUNCTION IF EXISTS claim_import_batches(integer);
 
 REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
+REVOKE ALL ON users FROM pp_api, pp_worker;
 GRANT USAGE ON SCHEMA app TO pp_api, pp_worker, pp_query;
 
 GRANT SELECT (id, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
               private_summaries, reminders, business_mode, voice_notes,
               import_sealed_at, last_ingest_at, created_at) ON users TO pp_api;
 GRANT SELECT (id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
-              private_summaries, reminders, business_mode, voice_notes, pin_hash, pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
+              private_summaries, reminders, business_mode, voice_notes, is_admin, pin_verified_until, pin_locked_until, pending_command,
               pending_command_expires, pending_action, pending_action_expires, import_sealed_at,
               last_ingest_at, llm_used_on, llm_used_count, created_at, last_seen_at) ON users TO pp_worker;
-GRANT UPDATE (status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
-              private_summaries, reminders, business_mode, voice_notes, pin_hash,
-              pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
-              pending_command_expires, pending_action, pending_action_expires, last_seen_at) ON users TO pp_worker;
+GRANT UPDATE (consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
+              private_summaries, reminders, business_mode, voice_notes, pending_command,
+              pending_command_expires, pending_action, pending_action_expires) ON users TO pp_worker;
 
 GRANT SELECT ON transactions TO pp_api, pp_query;
 GRANT SELECT, INSERT, UPDATE ON transactions TO pp_worker;
@@ -1272,16 +1410,12 @@ GRANT EXECUTE ON FUNCTION exchange_link(bytea, bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION resolve_session(bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION peek_link_token(bytea, text) TO pp_api;
 GRANT EXECUTE ON FUNCTION consume_link_token(bytea, text) TO pp_api;
-GRANT EXECUTE ON FUNCTION pin_page(bytea) TO pp_api;
-GRANT EXECUTE ON FUNCTION pin_page_unlock(bytea, boolean) TO pp_api;
-GRANT EXECUTE ON FUNCTION pin_page_set(bytea, text) TO pp_api;
 GRANT EXECUTE ON FUNCTION lock_user(uuid) TO pp_worker;
 GRANT EXECUTE ON FUNCTION touch_ingest(uuid) TO pp_worker;
 GRANT EXECUTE ON FUNCTION issue_link_token(uuid, bytea, integer, text) TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION delete_current_user() TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION identify_user(bytea[], text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION register_user(bytea[], text, text, boolean, integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION pin_attempt(uuid, boolean, integer, boolean) TO pp_worker;
 GRANT EXECUTE ON FUNCTION consume_llm_quota(uuid, integer) TO pp_worker;
 GRANT EXECUTE ON FUNCTION list_users_for(text) TO pp_worker;
 GRANT EXECUTE ON FUNCTION enqueue_outbox(uuid, text, text, text) TO pp_worker;
@@ -1291,7 +1425,17 @@ GRANT EXECUTE ON FUNCTION ack_outbox(bigint, boolean) TO pp_worker;
 GRANT EXECUTE ON FUNCTION purge_expired() TO pp_worker;
 GRANT SELECT (id, user_id, label, created_at, last_seen_at, last_sync_at, saved_total, queued_total, revoked_at) ON devices TO pp_worker;
 GRANT EXECUTE ON FUNCTION issue_device_code(uuid, bytea, integer) TO pp_worker;
-GRANT EXECUTE ON FUNCTION redeem_device_code(bytea, bytea, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION device_code_info(bytea) TO pp_api;
+GRANT EXECUTE ON FUNCTION redeem_device_code(bytea, bytea, text, boolean, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION device_pin_info(bytea) TO pp_api;
+GRANT EXECUTE ON FUNCTION device_pin(bytea, boolean, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION admin_invite(uuid, bytea, text, integer, integer) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_invites(uuid) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_revoke_invites(uuid, text) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_users(uuid, text) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_note(uuid, uuid, text) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_reset_pin(uuid, uuid) TO pp_worker;
+GRANT EXECUTE ON FUNCTION admin_usage(uuid) TO pp_worker;
 GRANT EXECUTE ON FUNCTION device_info(bytea, boolean) TO pp_api;
 GRANT EXECUTE ON FUNCTION revoke_device_key(bytea) TO pp_api;
 GRANT EXECUTE ON FUNCTION revoke_device(uuid, uuid) TO pp_worker;

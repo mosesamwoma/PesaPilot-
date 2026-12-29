@@ -233,7 +233,7 @@ def help_text(dashboard: bool = False) -> str:
             "  • \"Dashboard\" → private account link to paste into the PesaPilot- app\n"
             "  • \"Daily on/off\" (every evening) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaPilot- app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
-            "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
+            "  • \"Pin\" → how to change your PIN · \"Delete\" → erase your account and data\n"
             "  • \"Clear\" → delete my recent replies and lock this chat · \"Settings\" → everything you can switch on or off\n"
             "\n**PLANNING**:\n"
             "  • \"Can I spend 2000 today?\" → checks your balance and regular payments\n"

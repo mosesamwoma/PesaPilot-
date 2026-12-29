@@ -6,7 +6,6 @@ import logging
 import os
 import re
 import secrets
-from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
@@ -38,15 +37,8 @@ SESSION_TTL = env_int('PP_SESSION_TTL_SECONDS', 7200, 60, 7200)
 _TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{20,200}$')
 _device_key_re = re.compile(r'^[A-Za-z0-9_-]{43}$')
 _exchange_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
-_pin_limiter = SlidingWindowLimiter(12, 60, max_keys=4096)
-_pin_token_limiter = SlidingWindowLimiter(10, 900, max_keys=4096)
-_STATIC = Path(__file__).resolve().parent.parent / 'static'
-_PIN_FILES = {
-    'unlock': ('unlock.html', 'text/html; charset=utf-8'),
-    'unlock.js': ('unlock.js', 'text/javascript; charset=utf-8'),
-    'unlock.css': ('unlock.css', 'text/css; charset=utf-8'),
-}
-_device_link_limiter = SlidingWindowLimiter(8, 300, max_keys=4096)
+_pin_limiter = SlidingWindowLimiter(10, 900, max_keys=4096)
+_device_link_limiter = SlidingWindowLimiter(20, 300, max_keys=4096)
 _device_fail_limiter = SlidingWindowLimiter(20, 300, max_keys=4096)
 _device_sync_limiter = SlidingWindowLimiter(60, 60, max_keys=4096)
 _device_export_limiter = SlidingWindowLimiter(5, 3600, max_keys=4096)
@@ -57,8 +49,8 @@ class ExchangeRequest(BaseModel):
 
 
 class PinRequest(BaseModel):
-    token: str = Field(min_length=20, max_length=200)
     pin: str = Field(default='', max_length=12)
+    new_pin: str = Field(default='', max_length=12)
 
 
 class ConfirmDelete(BaseModel):
@@ -68,6 +60,11 @@ class ConfirmDelete(BaseModel):
 class DeviceLinkRequest(BaseModel):
     code: str = Field(min_length=6, max_length=40)
     device_name: str = Field(default='Phone', max_length=80)
+    pin: str = Field(default='', max_length=12)
+
+
+class DeviceCodeRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=40)
 
 
 class DeviceMessage(BaseModel):
@@ -117,65 +114,24 @@ def healthz() -> Dict[str, str]:
     return {'status': 'ok'}
 
 
-def _pin_file(name: str) -> Response:
-    filename, media_type = _PIN_FILES[name]
-    return Response(content=(_STATIC / filename).read_bytes(), media_type=media_type)
+def _new_pin_hash(pin: str) -> str:
+    problem = pin_problem(pin)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    return hash_pin(pin)
 
 
-@app.get('/unlock')
-def unlock_page() -> Response:
-    return _pin_file('unlock')
+def _check_pin(pin: str, stored: Optional[str]) -> bool:
+    if not PIN_RE.fullmatch(pin):
+        raise HTTPException(status_code=400, detail='A PIN is 4 to 12 digits.')
+    return verify_pin(pin, stored)
 
 
-@app.get('/unlock.js')
-def unlock_script() -> Response:
-    return _pin_file('unlock.js')
-
-
-@app.get('/unlock.css')
-def unlock_style() -> Response:
-    return _pin_file('unlock.css')
-
-
-def _pin_token(payload: PinRequest, request: Request) -> tuple[bytes, Dict[str, Any]]:
-    ip = client_ip(request)
-    if not _pin_limiter.hit(ip):
-        raise too_many(_pin_limiter, ip)
-    token_hash = hash_token(payload.token)
-    page = _db().pin_page(token_hash) if _TOKEN_RE.fullmatch(payload.token) else None
-    if not page:
-        raise HTTPException(status_code=401, detail='This link has expired or was already used. Ask PesaPilot- again on WhatsApp for a new one.')
-    return token_hash, page
-
-
-@app.post('/v1/pin/check')
-def pin_check(payload: PinRequest, request: Request) -> Dict[str, str]:
-    _, page = _pin_token(payload, request)
-    return {'purpose': page['purpose']}
-
-
-@app.post('/v1/pin')
-def pin_submit(payload: PinRequest, request: Request) -> Dict[str, str]:
-    token_hash, page = _pin_token(payload, request)
-    key = token_hash.hex()
-    if not _pin_token_limiter.hit(key):
-        raise too_many(_pin_token_limiter, key)
-    if page['purpose'] == 'setpin':
-        problem = pin_problem(payload.pin)
-        if problem:
-            raise HTTPException(status_code=400, detail=problem)
-        result = _db().pin_page_set(token_hash, hash_pin(payload.pin))
-    else:
-        if not PIN_RE.fullmatch(payload.pin):
-            raise HTTPException(status_code=400, detail='A PIN is 4 to 12 digits.')
-        result = _db().pin_page_unlock(token_hash, verify_pin(payload.pin, page['pin_hash']))
-    if result == 'ok':
-        return {'result': 'ok', 'purpose': page['purpose']}
+def _raise_pin_result(result: Optional[str]) -> None:
     if result == 'wrong':
         raise HTTPException(status_code=403, detail='Wrong PIN. Try again.')
     if result == 'locked':
-        raise HTTPException(status_code=423, detail='Too many wrong attempts. Wait at least 15 minutes, then ask again on WhatsApp.')
-    raise HTTPException(status_code=401, detail='This link has expired or was already used. Ask PesaPilot- again on WhatsApp for a new one.')
+        raise HTTPException(status_code=423, detail='Too many wrong PIN attempts. Wait at least 15 minutes, then try again.')
 
 
 def _device_key_hash(request: Request) -> bytes:
@@ -190,24 +146,63 @@ def _device_key_hash(request: Request) -> bytes:
     return hash_token(token)
 
 
-@app.post('/v1/device/link')
-def device_link(payload: DeviceLinkRequest, request: Request) -> Dict[str, str]:
+def _device_code(raw: str, request: Request) -> tuple[bytes, Dict[str, Any]]:
     ip = client_ip(request)
     if not _device_link_limiter.hit(ip):
         raise too_many(_device_link_limiter, ip)
-    code = normalize_device_code(payload.code)
-    if code is None:
+    code = normalize_device_code(raw)
+    code_hash = hash_device_code(code) if code else b''
+    info = _db().device_code_info(code_hash) if code else None
+    if not info:
         raise HTTPException(status_code=401, detail='Invalid or expired code')
+    return code_hash, info
+
+
+@app.post('/v1/device/link/check')
+def device_link_check(payload: DeviceCodeRequest, request: Request) -> Dict[str, bool]:
+    _, info = _device_code(payload.code, request)
+    return {'new_pin': bool(info['new_pin'])}
+
+
+@app.post('/v1/device/link')
+def device_link(payload: DeviceLinkRequest, request: Request) -> Dict[str, str]:
+    code_hash, info = _device_code(payload.code, request)
+    if not payload.pin:
+        raise HTTPException(status_code=409, detail='Install the latest PesaPilot- app, then try again.')
+    new_hash = _new_pin_hash(payload.pin) if info['new_pin'] else None
+    success = new_hash is None and _check_pin(payload.pin, info['pin_hash'])
     name = re.sub(r'[\x00-\x1f\x7f]+', ' ', payload.device_name).strip()[:60] or 'Phone'
     device_key = secrets.token_urlsafe(32)
-    result = _db().redeem_device_code(hash_device_code(code), hash_token(device_key), name)
+    result = _db().redeem_device_code(code_hash, hash_token(device_key), name, success, new_hash)
     outcome = result.get('outcome')
+    _raise_pin_result(outcome)
     if outcome == 'limit':
-        raise HTTPException(status_code=409, detail='This account already has the maximum number of phones. Send "unlink" on WhatsApp first.')
+        raise HTTPException(status_code=409, detail='This account already has the maximum number of phones. Send unlink on WhatsApp first.')
     if outcome != 'ok' or not result.get('device_id'):
         raise HTTPException(status_code=401, detail='Invalid or expired code')
     audit(result.get('user_id'), 'device_linked', {'device': result['device_id']}, role='pp_api')
     return {'device_key': device_key, 'device_id': str(result['device_id'])}
+
+
+@app.post('/v1/device/pin')
+def device_pin(payload: PinRequest, request: Request) -> Dict[str, str]:
+    key_hash = _device_key_hash(request)
+    limiter_key = key_hash.hex()
+    if not _pin_limiter.hit(limiter_key):
+        raise too_many(_pin_limiter, limiter_key)
+    db = _db()
+    info = db.device_pin_info(key_hash)
+    if not info:
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    new_hash = _new_pin_hash(payload.new_pin) if payload.new_pin else None
+    success = not info['new_pin'] and _check_pin(payload.pin, info['pin_hash'])
+    result = db.device_pin(key_hash, success, new_hash)
+    _raise_pin_result(result)
+    if result == 'new_pin':
+        raise HTTPException(status_code=409, detail='Your PIN was reset. Choose a new one.')
+    if result != 'ok':
+        raise HTTPException(status_code=401, detail='Device is not linked')
+    return {'result': 'ok'}
 
 
 @app.post('/v1/device/messages')
@@ -243,12 +238,15 @@ def device_messages(payload: DeviceBatchRequest, request: Request) -> Dict[str, 
 @app.get('/v1/device/status')
 def device_status(request: Request) -> Dict[str, Any]:
     key_hash = _device_key_hash(request)
-    info = _db().device_info(key_hash, True)
-    if not info:
+    db = _db()
+    info = db.device_info(key_hash, True)
+    pin_info = db.device_pin_info(key_hash)
+    if not info or not pin_info:
         raise HTTPException(status_code=401, detail='Device is not linked')
     last_sync = info.get('last_sync_at')
     return {
         'linked': True,
+        'new_pin': bool(pin_info['new_pin']),
         'device_name': info.get('label'),
         'last_sync_at': str(last_sync) if last_sync else None,
         'saved_total': int(info.get('saved_total') or 0),

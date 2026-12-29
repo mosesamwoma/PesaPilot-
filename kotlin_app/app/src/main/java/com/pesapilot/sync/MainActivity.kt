@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.Log
@@ -23,6 +24,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -51,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val background: ExecutorService = Executors.newSingleThreadExecutor()
+    private val pinRunner: ExecutorService = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var root: LinearLayout
     private lateinit var scroll: ScrollView
@@ -150,6 +153,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         background.shutdown()
+        pinRunner.shutdown()
         super.onDestroy()
     }
 
@@ -506,8 +510,14 @@ class MainActivity : AppCompatActivity() {
         val note = message
         if (note != null) root.addView(label(note, 15f, color(R.color.good)))
         when (selectedTab) {
-            AppTab.HOME -> if (hasSmsPermission()) showExport() else showPermission()
-            AppTab.ACCOUNT -> showAccount()
+            AppTab.HOME -> {
+                if (settings.isLinked()) showUnlock()
+                if (hasSmsPermission()) showExport() else showPermission()
+            }
+            AppTab.ACCOUNT -> {
+                if (settings.isLinked()) showPin()
+                showAccount()
+            }
             AppTab.SYNC -> {
                 if (!hasSmsPermission()) showPermission()
                 else if (settings.isLinked()) showLinked() else showLink()
@@ -918,8 +928,9 @@ class MainActivity : AppCompatActivity() {
         )
         card.addView(
             label(
-                "1. On WhatsApp, send \"link\" to PesaPilot- and enter your PIN.\n" +
-                    "2. Type the code you receive here.",
+                "1. On WhatsApp, send \"link\" to PesaPilot-.\n" +
+                    "2. Enter the code you receive here.\n" +
+                    "3. Enter your PIN, or choose one if you are new.",
                 16f,
                 null
             )
@@ -946,12 +957,144 @@ class MainActivity : AppCompatActivity() {
                 message = "That code does not look right. It has 10 letters and numbers, like ABCD-EFGH-JK."
                 render()
             } else {
-                startLink(code)
+                checkCode(code)
             }
         })
     }
 
-    private fun startLink(code: String) {
+    private fun askPin(title: String, text: String, hints: List<String>, repeated: Boolean, onDone: (List<String>) -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val form = LinearLayout(this)
+        form.orientation = LinearLayout.VERTICAL
+        form.setPadding(dp(24), dp(8), dp(24), 0)
+        val inputs = hints.map { hint ->
+            EditText(this).also {
+                it.hint = hint
+                it.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                it.filters = arrayOf(InputFilter.LengthFilter(12))
+                it.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                form.addView(it)
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(text)
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue", null)
+            .create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.setOnShowListener {
+            inputs.first().requestFocus()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val values = inputs.map { it.text.toString() }
+                val short = inputs.firstOrNull { it.text.length < 4 }
+                if (short != null) {
+                    short.error = "A PIN is 4 to 12 digits"
+                } else if (repeated && values[values.size - 1] != values[values.size - 2]) {
+                    inputs.last().error = "The two PINs are different"
+                } else {
+                    dialog.dismiss()
+                    onDone(values)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showUnlock() {
+        val card = section("WhatsApp chat")
+        card.addView(label("When PesaPilot- asks for your PIN on WhatsApp, enter it here. The answer then arrives in the chat.", 14f, color(R.color.muted)))
+        card.addView(action(if (busy) "Please wait..." else "Unlock WhatsApp chat", !busy) {
+            askPin("Enter your PIN", "This unlocks your WhatsApp chat for 15 minutes.", listOf("PIN"), false) {
+                sendPin(it[0], "")
+            }
+        })
+    }
+
+    private fun showPin() {
+        val card = section("Your PIN")
+        card.addView(label("Your PIN protects your answers on WhatsApp.", 14f, color(R.color.muted)))
+        card.addView(action(if (busy) "Please wait..." else "Change PIN", !busy) { changePin() })
+    }
+
+    private fun askNewPin(reset: Boolean) {
+        if (reset) {
+            askPin("Choose a new PIN", "Use 4 to 12 digits.", listOf("New PIN", "New PIN again"), true) { sendPin("", it[0]) }
+        } else {
+            askPin("Change your PIN", "Use 4 to 12 digits.", listOf("Current PIN", "New PIN", "New PIN again"), true) { sendPin(it[0], it[1]) }
+        }
+    }
+
+    private fun callServer(working: String, call: (ApiClient) -> ApiResult, onResult: (ApiResult) -> Unit) {
+        busy = true
+        message = working
+        render()
+        pinRunner.execute {
+            val result = try {
+                call(ApiClient(BuildConfig.SERVER_URL))
+            } catch (e: Exception) {
+                ApiResult(0, "")
+            }
+            runOnUiThread {
+                busy = false
+                message = null
+                onResult(result)
+                render()
+            }
+        }
+    }
+
+    private fun problem(result: ApiResult): String = when (result.code) {
+        0 -> "Could not reach the server. Check your internet connection and try again."
+        429 -> "Too many attempts. Wait a few minutes and try again."
+        else -> ResponseParse.detail(result.body) ?: "Something went wrong (server response ${result.code}). Try again."
+    }
+
+    private fun changePin() {
+        val key = settings.deviceKey() ?: return
+        callServer("Checking...", { it.status(key) }) { result ->
+            val reset = if (result.code == 200) ResponseParse.newPin(result.body) else null
+            if (reset == null) message = problem(result) else askNewPin(reset)
+        }
+    }
+
+    private fun sendPin(pin: String, newPin: String) {
+        val key = settings.deviceKey() ?: return
+        callServer("Checking your PIN...", { it.pin(key, pin, newPin) }) { result ->
+            when {
+                result.code == 200 && newPin.isEmpty() -> message = "Unlocked for 15 minutes. Go back to WhatsApp for your answer."
+                result.code == 200 -> message = "Your new PIN is saved."
+                result.code == 409 -> askNewPin(true)
+                result.code == 401 -> message = "This phone is no longer linked. Open the Sync tab to link it again."
+                else -> message = problem(result)
+            }
+        }
+    }
+
+    private fun checkCode(code: String) {
+        settings.notice = null
+        callServer("Checking your code...", { it.checkCode(code) }) { result ->
+            val isNew = if (result.code == 200) ResponseParse.newPin(result.body) else null
+            when {
+                isNew != null -> askLinkPin(code, isNew)
+                result.code == 401 -> message = "That code is wrong or has expired. Send \"link\" on WhatsApp for a new one."
+                else -> message = problem(result)
+            }
+        }
+    }
+
+    private fun askLinkPin(code: String, isNew: Boolean) {
+        if (isNew) {
+            askPin("Choose a PIN", "You will use it to see your answers on WhatsApp. Use 4 to 12 digits and never type it in the chat.",
+                listOf("PIN", "PIN again"), true) { startLink(code, it[0]) }
+        } else {
+            askPin("Enter your PIN", "This links the phone to your account.", listOf("PIN"), false) { startLink(code, it[0]) }
+        }
+    }
+
+    private fun startLink(code: String, pin: String) {
         busy = true
         message = "Linking..."
         settings.notice = null
@@ -960,7 +1103,7 @@ class MainActivity : AppCompatActivity() {
         background.execute {
             val name = (Build.MANUFACTURER + " " + Build.MODEL).trim().take(60)
             val result = try {
-                ApiClient(BuildConfig.SERVER_URL).link(code, name)
+                ApiClient(BuildConfig.SERVER_URL).link(code, name, pin)
             } catch (e: Exception) {
                 null
             }
@@ -984,9 +1127,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     result.code == 401 -> "That code is wrong or has expired. Send \"link\" on WhatsApp for a new one."
-                    result.code == 409 -> ResponseParse.detail(result.body) ?: "This account cannot link another phone."
-                    result.code == 429 -> "Too many attempts. Wait a few minutes and try again."
-                    else -> "The server could not link this phone (code ${result.code})."
+                    else -> problem(result)
                 }
             } catch (e: Exception) {
                 "Something went wrong while linking. Try again in a moment."

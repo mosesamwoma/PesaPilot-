@@ -47,15 +47,15 @@ def cmd_revoke(conn, _args) -> None:
 def cmd_users(conn, _args) -> None:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT u.id, u.status, u.created_at, u.last_seen_at, (SELECT count(*) FROM app.devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL), "
+            "SELECT u.id, coalesce(u.note, '-'), u.is_admin, u.status, u.created_at, u.last_seen_at, (SELECT count(*) FROM app.devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL), "
             "u.daily_summary, u.weekly_summary, u.monthly_summary, (SELECT count(*) FROM app.transactions t WHERE t.user_id = u.id) "
             "FROM app.users u ORDER BY u.created_at"
         )
         rows = cur.fetchall()
     print(f"{len(rows)} user(s)")
-    for uid, status, created, seen, phones, daily, weekly, monthly, count in rows:
+    for uid, note, is_admin, status, created, seen, phones, daily, weekly, monthly, count in rows:
         seen_text = f"{seen:%Y-%m-%d}" if seen else "never"
-        print(f"{uid}  {status:<15} created {created:%Y-%m-%d}  seen {seen_text}  "
+        print(f"{uid}  {note:<20} {'admin' if is_admin else status:<15} created {created:%Y-%m-%d}  seen {seen_text}  "
               f"transactions {count}  phones {phones}  daily {daily}  weekly {weekly}  monthly {monthly}")
 
 
@@ -80,29 +80,33 @@ def cmd_usage(conn, args) -> None:
         print(f"{date:%Y-%m-%d}  users {users:<5} questions {questions:<6} not answered {unanswered}")
 
 
-def cmd_reset_pin(conn, args) -> None:
-    prefix = args.user.strip().lower()
-    if not re.fullmatch(r"[0-9a-f-]{8,36}", prefix):
-        sys.exit("admin: give at least 8 characters of the user id shown by the users command")
+def find_user(conn, value: str) -> str:
+    prefix = value.strip().lower()
+    if not re.fullmatch(r"[0-9a-f-]{6,36}", prefix):
+        sys.exit("admin: give at least 6 characters of the user id shown by the users command")
     with conn.cursor() as cur:
         cur.execute("SELECT id::text FROM app.users WHERE status = 'active' AND id::text LIKE %s", (prefix + "%",))
         rows = cur.fetchall()
         if len(rows) != 1:
             sys.exit(f"admin: {len(rows)} active users match that id; use more characters" if rows else "admin: no active user matches that id")
-        uid = rows[0][0]
-        cur.execute(
-            "UPDATE app.users SET pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL, "
-            "pending_command = 'resetpin', pending_command_expires = now() + interval '7 days' WHERE id = %s::uuid",
-            (uid,),
-        )
-        cur.execute(
-            "INSERT INTO app.outbox (user_id, kind, body, dedupe_key) VALUES (%s::uuid, 'pin_reset', %s, %s) "
-            "ON CONFLICT (user_id, dedupe_key) DO NOTHING",
-            (uid, "Your PIN was reset by the administrator. Send *hi* here and I will give you a private link to choose a new one.",
-             "pinreset:" + secrets.token_hex(6)),
-        )
+    return rows[0][0]
+
+
+def cmd_make_admin(conn, args) -> None:
+    uid = find_user(conn, args.user)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE app.users SET is_admin = %s WHERE id = %s::uuid", (not args.remove, uid))
     conn.commit()
-    print(f"PIN reset for {uid}. The user is asked for a new PIN on WhatsApp; nothing else about the account changed.")
+    print(f"{uid} is {'no longer' if args.remove else 'now'} an administrator."
+          + ("" if args.remove else " They can send admin on WhatsApp."))
+
+
+def cmd_reset_pin(conn, args) -> None:
+    uid = find_user(conn, args.user)
+    with conn.cursor() as cur:
+        cur.execute("SELECT app.reset_user_pin(%s::uuid)", (uid,))
+    conn.commit()
+    print(f"PIN reset for {uid}. The user is told to choose a new PIN in the app; nothing else about the account changed.")
 
 
 def main() -> int:
@@ -120,6 +124,9 @@ def main() -> int:
     usage.add_argument("--days", type=int, default=30)
     reset = sub.add_parser("reset-pin")
     reset.add_argument("--user", required=True)
+    make_admin = sub.add_parser("make-admin")
+    make_admin.add_argument("--user", required=True)
+    make_admin.add_argument("--remove", action="store_true")
     args = parser.parse_args()
     if args.command == "join-code" and not (1 <= args.uses <= 1000 and 1 <= args.days <= 365):
         raise RuntimeError("--uses must be 1-1000 and --days 1-365")
@@ -134,6 +141,7 @@ def main() -> int:
             "users": cmd_users,
             "usage": cmd_usage,
             "reset-pin": cmd_reset_pin,
+            "make-admin": cmd_make_admin,
         }
         commands[args.command](conn, args)
         return 0

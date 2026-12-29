@@ -1375,7 +1375,7 @@ Columns:
             return None
         return self._fetch_one(
             "SELECT id::text AS id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, "
-            "monthly_summary, private_summaries, reminders, business_mode, voice_notes, pin_hash, pin_failed_count, "
+            "monthly_summary, private_summaries, reminders, business_mode, voice_notes, is_admin, "
             "coalesce(pin_verified_until > now(), false) AS pin_verified, "
             "coalesce(pin_locked_until > now(), false) AS pin_locked, "
             "CASE WHEN pending_command_expires > now() THEN pending_command END AS pending_command, "
@@ -1437,26 +1437,6 @@ Columns:
             user_id=None,
         ) > 0
 
-    def activate_user(self, user_id: str, pin_hash: str, consent_version: str) -> bool:
-        return self._execute(
-            "UPDATE users SET status = 'active', pin_hash = %s, consent_version = %s, "
-            "consent_at = now(), pending_action = NULL, pending_action_expires = NULL, "
-            "pending_command = NULL, pending_command_expires = NULL, pin_failed_count = 0, "
-            "pin_locked_until = NULL, pin_verified_until = NULL, last_seen_at = now() "
-            "WHERE id = %s::uuid AND status = 'pending_consent'",
-            (pin_hash, consent_version[:60], user_id),
-            user_id=None,
-        ) > 0
-
-    def set_pin(self, user_id: str, pin_hash: str) -> bool:
-        return self._execute(
-            "UPDATE users SET pin_hash = %s, pending_command = NULL, pending_command_expires = NULL, "
-            "pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL, last_seen_at = now() "
-            "WHERE id = %s::uuid AND status = 'active'",
-            (pin_hash, user_id),
-            user_id=None,
-        ) > 0
-
     def set_summary_flag(self, user_id: str, kind: str, enabled: bool) -> bool:
         column = {
             'daily': 'daily_summary', 'weekly': 'weekly_summary', 'monthly': 'monthly_summary',
@@ -1470,15 +1450,6 @@ Columns:
             user_id=None,
         ) > 0
 
-    def record_pin_attempt(self, user_id: str, success: bool, lock_seconds: int = 900,
-                           extend: bool = True) -> str:
-        row = self._fetch_one(
-            "SELECT app.pin_attempt(%s::uuid, %s, %s, %s) AS result",
-            (user_id, bool(success), max(60, min(int(lock_seconds), 3600)), bool(extend)),
-            user_id=user_id,
-        )
-        return str(row['result']) if row else 'locked'
-
     def lock_user(self, user_id: str) -> None:
         self._fetch_one("SELECT app.lock_user(%s::uuid) AS ok", (user_id,), user_id=user_id)
 
@@ -1487,24 +1458,6 @@ Columns:
             "UPDATE users SET consent_version = %s, consent_at = now() WHERE id = %s::uuid AND status = 'pending_consent'",
             (consent_version[:60], user_id), user_id=None,
         ) > 0
-
-    def pin_page(self, token_hash: bytes) -> Optional[Dict]:
-        return self._fetch_one(
-            "SELECT out_purpose AS purpose, out_pin_hash AS pin_hash FROM app.pin_page(%s::bytea)",
-            (token_hash,), user_id=None,
-        )
-
-    def pin_page_unlock(self, token_hash: bytes, success: bool) -> str:
-        row = self._fetch_one(
-            "SELECT app.pin_page_unlock(%s::bytea, %s) AS result", (token_hash, bool(success)), user_id=None,
-        )
-        return str(row['result']) if row else 'invalid'
-
-    def pin_page_set(self, token_hash: bytes, pin_hash: str) -> str:
-        row = self._fetch_one(
-            "SELECT app.pin_page_set(%s::bytea, %s) AS result", (token_hash, pin_hash), user_id=None,
-        )
-        return str(row['result']) if row else 'invalid'
 
     def count_question(self, user_id: str, answered: bool) -> None:
         self._execute(
@@ -1595,14 +1548,79 @@ Columns:
         )
         return str(row['outcome']) if row else 'inactive'
 
-    def redeem_device_code(self, code_hash: bytes, key_hash: bytes, label: str) -> Dict[str, Optional[str]]:
+    def device_code_info(self, code_hash: bytes) -> Optional[Dict]:
+        return self._fetch_one(
+            "SELECT out_new_pin AS new_pin, out_pin_hash AS pin_hash FROM app.device_code_info(%s::bytea)",
+            (code_hash,), user_id=None,
+        )
+
+    def redeem_device_code(self, code_hash: bytes, key_hash: bytes, label: str, success: bool,
+                           new_pin_hash: Optional[str]) -> Dict[str, Optional[str]]:
         row = self._fetch_one(
             "SELECT out_device_id::text AS device_id, out_user_id::text AS user_id, out_outcome AS outcome "
-            "FROM app.redeem_device_code(%s::bytea, %s::bytea, %s)",
-            (code_hash, key_hash, str(label)[:60]),
+            "FROM app.redeem_device_code(%s::bytea, %s::bytea, %s, %s, %s)",
+            (code_hash, key_hash, str(label)[:60], bool(success), new_pin_hash),
             user_id=None,
         )
         return row or {'device_id': None, 'user_id': None, 'outcome': 'invalid'}
+
+    def device_pin_info(self, key_hash: bytes) -> Optional[Dict]:
+        return self._fetch_one(
+            "SELECT out_new_pin AS new_pin, out_pin_hash AS pin_hash FROM app.device_pin_info(%s::bytea)",
+            (key_hash,), user_id=None,
+        )
+
+    def device_pin(self, key_hash: bytes, success: bool, new_pin_hash: Optional[str]) -> str:
+        row = self._fetch_one(
+            "SELECT app.device_pin(%s::bytea, %s, %s) AS result", (key_hash, bool(success), new_pin_hash), user_id=None,
+        )
+        return str(row['result']) if row else 'invalid'
+
+    def admin_invite(self, admin_id: str, code_hash: bytes, note: str, uses: int, days: int) -> None:
+        self._fetch_one(
+            "SELECT app.admin_invite(%s::uuid, %s::bytea, %s, %s, %s) AS ok",
+            (admin_id, code_hash, note, uses, days), user_id=admin_id,
+        )
+
+    def admin_invites(self, admin_id: str) -> List[Dict]:
+        return self._fetch_all(
+            "SELECT out_id AS id, out_note AS note, out_uses AS uses, out_max_uses AS max_uses, "
+            "out_expires_at AS expires_at FROM app.admin_invites(%s::uuid)",
+            (admin_id,), user_id=admin_id,
+        )
+
+    def admin_revoke_invites(self, admin_id: str, invite_id: str) -> int:
+        row = self._fetch_one(
+            "SELECT app.admin_revoke_invites(%s::uuid, %s) AS n", (admin_id, invite_id), user_id=admin_id,
+        )
+        return int(row['n']) if row else 0
+
+    def admin_users(self, admin_id: str, search: str = '') -> List[Dict]:
+        return self._fetch_all(
+            "SELECT out_id::text AS id, out_note AS note, out_status AS status, out_is_admin AS is_admin, "
+            "out_created_at AS created_at, out_last_seen_at AS last_seen_at, out_phones AS phones, "
+            "out_transactions AS transactions, out_total AS total FROM app.admin_users(%s::uuid, %s)",
+            (admin_id, search), user_id=admin_id,
+        )
+
+    def admin_note(self, admin_id: str, user_id: str, note: str) -> bool:
+        row = self._fetch_one(
+            "SELECT app.admin_note(%s::uuid, %s::uuid, %s) AS ok", (admin_id, user_id, note), user_id=admin_id,
+        )
+        return bool(row and row['ok'])
+
+    def admin_reset_pin(self, admin_id: str, user_id: str) -> bool:
+        row = self._fetch_one(
+            "SELECT app.admin_reset_pin(%s::uuid, %s::uuid) AS ok", (admin_id, user_id), user_id=admin_id,
+        )
+        return bool(row and row['ok'])
+
+    def admin_usage(self, admin_id: str) -> Dict:
+        return self._fetch_one(
+            "SELECT out_users AS users, out_today AS today, out_week AS week, out_month AS month, "
+            "out_questions AS questions, out_unanswered AS unanswered FROM app.admin_usage(%s::uuid)",
+            (admin_id,), user_id=admin_id,
+        ) or {}
 
     def device_info(self, key_hash: bytes, touch: bool = True) -> Optional[Dict]:
         return self._fetch_one(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import logging
 import re
 import secrets
@@ -44,8 +45,6 @@ logger = logging.getLogger(__name__)
 
 DELETE_WINDOW_MINUTES = 15
 PENDING_MINUTES = 10
-PIN_LINK_TTL = 600
-SIGNUP_LINK_TTL = 3600
 MAX_AUDIO_BYTES = 1_000_000
 
 CODE_RE = re.compile(r'^[A-Za-z0-9_-]{8,128}$')
@@ -54,6 +53,12 @@ RAW_SMS_RE = re.compile(r'^\W*(?:Congratulations\W+)?[A-Z0-9]{10}\s+Confirmed\b'
 TOGGLE_RE = re.compile(r'^(daily|weekly|monthly|private|reminders|business|voice)\s+(on|off)$')
 UNLINK_RE = re.compile(r'^unlink(?:\s+(all|\d{1,2}))?$')
 DEVICE_CODE_TTL = 600
+SIGNUP_CODE_TTL = 1800
+INVITE_RE = re.compile(r'^invite(?:\s+(.*?))??(?:\s+x(\d{1,3}))?(?:\s+(\d{1,2})d)?$', re.IGNORECASE)
+USERS_RE = re.compile(r'^users(?:\s+(.+))?$', re.IGNORECASE)
+NOTE_RE = re.compile(r'^note\s+([0-9a-f]{6,8})(?:\s+(.+))?$', re.IGNORECASE)
+REVOKE_RE = re.compile(r'^revoke\s+(all|[0-9a-f]{6})$', re.IGNORECASE)
+RESET_PIN_RE = re.compile(r'^reset\s+pin\s+([0-9a-f]{6,8})$', re.IGNORECASE)
 
 SIGNUPS_OPEN = env('PP_SIGNUPS_OPEN', 'true').lower() in ('1', 'true', 'yes', 'on')
 MAX_USERS = env_int('PP_MAX_USERS', 500, 1, 100_000)
@@ -132,12 +137,9 @@ def _app_line() -> str:
 
 def _welcome_text() -> str:
     return (
-        'You are all set. Next, connect your phone so I can read your M-Pesa messages for you:\n'
-        f'1. {_app_line()}\n'
-        '2. Open the app and allow SMS access.\n'
-        '3. Send "link" here and type the code I give you into the app.\n'
-        'That is the only setup. New M-Pesa messages then arrive on their own, and a short summary comes every '
-        'day. Send "private on" to keep amounts out of it, or "daily off" to stop it. Send "help" for everything else.'
+        'You are all set. Your phone is linked and I am reading your M-Pesa messages now, which can take a few minutes.\n'
+        'To see anything about your money, ask here, then enter your PIN in the PesaPilot- app when I ask for it. '
+        'New M-Pesa messages arrive on their own, and a short summary comes every day. Send "private on" to keep amounts out of it, or "daily off" to stop it. Send "help" for everything else.'
     )
 
 
@@ -189,25 +191,15 @@ def _issue_dashboard_link(db, uid: str) -> List[str]:
     ]
 
 
-def _pin_link(db, uid: str, purpose: str, intro: str, ttl: int = PIN_LINK_TTL) -> List[str]:
-    token = secrets.token_urlsafe(32)
-    if db.issue_link_token(uid, hash_token(token), ttl, purpose) != 'ok':
-        return ['I could not create a link right now. Please try again.']
-    return [f'{intro} The link works once, for {ttl // 60} minutes. Never type your PIN in this chat.\n'
-            f'{public_base_url()}/unlock#t={token}']
-
-
 def _gate(db, uid: str, row: Dict, command: str) -> Reply:
     if row.get('pin_locked'):
         return ['Too many wrong PIN attempts. Try again later.']
     if row.get('pin_verified'):
         return _run_protected(db, uid, row, command)
     db.set_pending_command(uid, f'auth:{command}', PENDING_MINUTES)
-    return _pin_link(db, uid, 'pin', 'Enter your PIN on this private page and I will answer here.')
-
-
-def _choose_pin(db, uid: str) -> List[str]:
-    return _pin_link(db, uid, 'setpin', 'Choose your new PIN on this private page.', SIGNUP_LINK_TTL)
+    if not db.list_devices(uid):
+        return ['You enter your PIN in the PesaPilot- app, and no phone is linked to your account yet. Send *link* to connect it.']
+    return [f'Open the PesaPilot- app and tap *Unlock WhatsApp chat*. Enter your PIN there within {PENDING_MINUTES} minutes and I will answer here.']
 
 
 def _format_stamp(value) -> str:
@@ -236,17 +228,17 @@ def _devices_text(db, uid: str) -> Reply:
     return ['\n'.join(lines)]
 
 
-def _issue_device_code(db, uid: str) -> Reply:
+def _issue_device_code(db, uid: str, ttl: int = DEVICE_CODE_TTL) -> List[str]:
     code = generate_device_code()
-    outcome = db.issue_device_code(uid, hash_device_code(code), DEVICE_CODE_TTL)
+    outcome = db.issue_device_code(uid, hash_device_code(code), ttl)
     if outcome == 'limit':
         return ['You already have the maximum of 5 linked phones. Send "unlink" to remove one first.']
     if outcome != 'ok':
         return ['I could not create a code right now. Try again in a minute.']
     audit(uid, 'device_code_issued', role='pp_worker')
     return [
-        f'The next message is your code. Tap and hold it, choose Copy, then paste it into PesaPilot-. '
-        f'It works once and expires in {DEVICE_CODE_TTL // 60} minutes.',
+        'The next message is your code. Copy it, open the Sync tab in the PesaPilot- app and paste it there. '
+        f'The app then asks for your PIN. The code works once and expires in {ttl // 60} minutes.',
         format_device_code(code),
     ]
 
@@ -280,8 +272,8 @@ def _run_protected(db, uid: str, row: Dict, command: str) -> Reply:
     stripped = command.strip()
     if stripped.startswith('run:'):
         return conversation.run(db, uid, row, stripped[4:])
-    if stripped == 'link':
-        return _issue_device_code(db, uid)
+    if stripped.startswith('admin:'):
+        return _admin(db, uid, row, stripped[6:])
     if stripped == 'devices':
         return _devices_text(db, uid)
     if stripped.startswith('unlink:'):
@@ -297,15 +289,99 @@ def _run_protected(db, uid: str, row: Dict, command: str) -> Reply:
         return ['Unlocked. Please send your voice note again.']
     if stripped == 'unlocked':
         return ['Unlocked for 15 minutes. What would you like to know?']
-    if stripped == 'pinchange':
-        db.set_pending_command(uid, 'newpin', PENDING_MINUTES)
-        return _pin_link(db, uid, 'setpin', 'Choose your new PIN on this private page.')
     if stripped == 'delete':
         if db.set_delete_pending(uid, DELETE_WINDOW_MINUTES):
             return [f'Type DELETE within {DELETE_WINDOW_MINUTES} minutes to erase your account and data permanently. '
                     'Anything else cancels.']
         return ['Could not start deletion.']
     return ['Unknown command. Send "help" for the list.']
+
+
+ADMIN_HELP = '''*Admin*
+- *invite Kelvin*: a code for one person, valid 7 days. The name is a note only admins see
+- *invite Church group x10 30d*: a code for 10 people, valid 30 days
+- *invites*: codes that still work
+- *revoke a1b2c3* or *revoke all*: cancel codes
+- *users* or *users Kelvin*: who has joined
+- *note a1b2c3 Kelvin, shop owner*: change the note on a user
+- *reset pin a1b2c3*: let a user choose a new PIN
+- *usage*: active users and questions
+The 6 characters are the ID shown in each list.'''
+
+
+def _admin_command(text: str) -> bool:
+    return text.lower() in ('admin', 'invites', 'usage') or any(
+        pattern.match(text) for pattern in (INVITE_RE, USERS_RE, NOTE_RE, REVOKE_RE, RESET_PIN_RE))
+
+
+def _admin(db, uid: str, row: Dict, text: str) -> Reply:
+    if not row.get('is_admin'):
+        return ['Unknown command. Send "help" for the list.']
+    lowered = text.lower()
+    if lowered == 'usage':
+        usage = db.admin_usage(uid)
+        questions, missed = int(usage['questions']), int(usage['unanswered'])
+        return [f'*Usage*\nRegistered users: {usage["users"]:,}\n'
+                f'Active: {usage["today"]:,} today, {usage["week"]:,} in 7 days, {usage["month"]:,} in 30 days\n'
+                f'Questions in 30 days: {questions:,}, not answered: {missed:,} ({missed / questions * 100 if questions else 0:.0f}%)']
+    if lowered == 'invites':
+        invites = db.admin_invites(uid)
+        if not invites:
+            return ['No invite codes are open. Send *invite Name* to create one.']
+        return [_clip('\n'.join(['*Open invites*', *(
+            f'- {i["id"]}: {i["note"] or "no note"}, {i["uses"]}/{i["max_uses"]} used, expires {_format_stamp(i["expires_at"])}'
+            for i in invites), 'Codes are stored scrambled, so I cannot show them again. Send *revoke ID* to cancel one.']))]
+    match = INVITE_RE.match(text)
+    if match:
+        note = (match.group(1) or '').strip()[:60]
+        uses, days = int(match.group(2) or 1), int(match.group(3) or 7)
+        if not 1 <= uses <= 100 or not 1 <= days <= 90:
+            return ['An invite can be for 1 to 100 people and last 1 to 90 days.']
+        code = secrets.token_hex(8).upper()
+        db.admin_invite(uid, hashlib.sha256(code.encode()).digest(), note, uses, days)
+        audit(uid, 'admin_invite', {'uses': uses, 'days': days}, role='pp_worker')
+        return [f'Invite{" for " + note if note else ""}: {uses} {"person" if uses == 1 else "people"}, valid {days} day{"" if days == 1 else "s"}. '
+                'Send them the code below and this WhatsApp number. I cannot show the code again.', code]
+    match = REVOKE_RE.match(text)
+    if match:
+        count = db.admin_revoke_invites(uid, match.group(1).lower())
+        audit(uid, 'admin_revoke', {'count': count}, role='pp_worker')
+        return [f'Cancelled {count} invite code{"" if count == 1 else "s"}. People who already joined are not affected.' if count
+                else 'No invite has that ID. Send *invites* to see them.']
+    match = USERS_RE.match(text)
+    if match:
+        users = db.admin_users(uid, (match.group(1) or '').strip())
+        if not users:
+            return ['No user matches that.']
+        lines = [f'*Users* ({users[0]["total"]})']
+        for user in users:
+            state = 'admin' if user['is_admin'] else 'active' if user['status'] == 'active' else 'not finished signing up'
+            lines.append(f'- {user["id"][:6]}: {user["note"] or "no note"}, {state}, {user["phones"]} phone{"" if user["phones"] == 1 else "s"}, '
+                         f'{user["transactions"]:,} transactions, last seen {_format_stamp(user["last_seen_at"])}')
+        if users[0]['total'] > len(users):
+            lines.append(f'Showing the {len(users)} most recent. Send *users Name* to search.')
+        return [_clip('\n'.join(lines))]
+    note, reset = NOTE_RE.match(text), RESET_PIN_RE.match(text)
+    if note or reset:
+        prefix = (note or reset).group(1).lower()
+        found = [user for user in db.admin_users(uid, prefix) if user['id'].startswith(prefix)]
+        if len(found) != 1:
+            return ['No user has that ID. Send *users* to see them.' if not found
+                    else 'Two users share that ID. Use these instead: ' + ', '.join(user['id'][:8] for user in found)]
+        target = found[0]
+        name = target['note'] or prefix
+        if note:
+            value = (note.group(2) or '').strip()[:60]
+            db.admin_note(uid, target['id'], value)
+            audit(uid, 'admin_note', {'user': target['id']}, role='pp_worker')
+            return [f'Note for {prefix} is now: {value}' if value else f'Note for {prefix} removed.']
+        if target['id'] == uid:
+            return ['Change your own PIN in the PesaPilot- app: Account, then Change PIN.']
+        if not db.admin_reset_pin(uid, target['id']):
+            return [f'{name} has not finished signing up, so there is no PIN to reset.']
+        audit(uid, 'admin_reset_pin', {'user': target['id']}, role='pp_worker')
+        return [f'PIN reset for {name}. I have told them how to choose a new one in the app.']
+    return [ADMIN_HELP]
 
 
 SETTINGS = (
@@ -388,7 +464,10 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
     pending = str(row.get('pending_command') or '')
 
     if pending == 'resetpin':
-        return _choose_pin(db, uid)
+        if lowered in ('link', '/link', 'pair'):
+            return _issue_device_code(db, uid)
+        return ['Your PIN was reset. Open the PesaPilot- app, go to Account and tap *Change PIN* to choose a new one. '
+                'If the app is not linked, send *link* first.']
     if lowered in ('clear', 'clear chat', '/clear', 'lock', 'futa'):
         return _clear(db, uid)
 
@@ -417,14 +496,16 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
         db.set_pending_command(uid, None)
         return ['Cancelled.' if pending else 'Nothing to cancel.']
 
+    if row.get('is_admin') and _admin_command(stripped):
+        return _gate(db, uid, row, 'admin:' + stripped[:200])
     if lowered in ('help', '/help', '?', 'menu', 'commands') or to_english(lowered) == 'help':
-        return [SHORT_HELP]
+        return [SHORT_HELP + ('\n\nSend *admin* for invites and users.' if row.get('is_admin') else '')]
     if lowered in ('help all', 'help full', '/help all'):
         return [_clip(help_text(dashboard=False))]
     if lowered in ('upload', '/upload'):
         return [_retired_upload_text()]
     if lowered in ('link', '/link', 'pair'):
-        return _gate(db, uid, row, 'link')
+        return _issue_device_code(db, uid)
     if lowered in ('devices', 'phones', 'sync', '/devices'):
         return _gate(db, uid, row, 'devices')
     unlink = UNLINK_RE.match(lowered)
@@ -435,7 +516,7 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
     if lowered in ('settings', '/settings'):
         return _gate(db, uid, row, 'settings')
     if lowered in ('pin', 'changepin', 'change pin'):
-        return _gate(db, uid, row, 'pinchange')
+        return ['Change your PIN in the PesaPilot- app: open Account and tap *Change PIN*. If you forgot it, ask the administrator to reset it.']
     if lowered in ('delete', 'delete account', '/delete'):
         return _gate(db, uid, row, 'delete')
     if TOGGLE_RE.match(lowered):
@@ -451,6 +532,17 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
     return _gate(db, uid, row, 'run:' + stripped[:500])
 
 
+def _connect_app(db, uid: str) -> List[str]:
+    return [
+        'Next, connect the PesaPilot- app and choose your PIN there. The PIN keeps your answers private.\n'
+        f'1. {_app_line()}\n'
+        '2. Open the app and allow SMS access.\n'
+        '3. Open the Sync tab, enter the code below and choose a PIN.\n'
+        'If the code expires, send me any message for a new one.',
+        *_issue_device_code(db, uid, SIGNUP_CODE_TTL)[-1:],
+    ]
+
+
 def _handle_pending(db, uid: str, row: Dict, raw_text: str) -> List[str]:
     stripped = sanitize_for_prompt(raw_text, 200).strip()
     command = str(row.get('pending_command') or 'consent')
@@ -459,10 +551,10 @@ def _handle_pending(db, uid: str, row: Dict, raw_text: str) -> List[str]:
             return [_consent_text()]
         db.record_consent(uid, CONSENT_VERSION)
         db.set_pending_command(uid, 'pin', 7 * 24 * 60)
-        return ['Thank you. Next, you need a PIN. It keeps your answers private if someone else picks up your phone.', *_choose_pin(db, uid)]
+        return _connect_app(db, uid)
     if command == 'pin':
         warning = ['Please do not type your PIN here. If that was your PIN, delete the message and choose a different one.'] if PIN_RE.fullmatch(stripped) else []
-        return warning + _choose_pin(db, uid)
+        return warning + _connect_app(db, uid)
     db.set_pending_command(uid, 'consent', 7 * 24 * 60)
     return [_consent_text()]
 
@@ -556,7 +648,9 @@ def _after_unlock(db, uid: str, command: str) -> Out:
         return Out(replies=[_welcome_text()])
     if command == 'pin_saved':
         audit(uid, 'pin_changed', role='pp_worker')
-        return Out(replies=['Your new PIN is saved.'])
+        return Out(replies=['Your new PIN is saved. If you did not change it, tell the administrator now.'])
+    if command == 'linked':
+        return Out(replies=['A phone was just linked to your account. If it was not yours, send *unlink* to remove it.'])
     row = db.get_user_row(uid)
     if row is None or row.get('status') != 'active' or not row.get('pin_verified'):
         return Out(replies=['This chat is locked again. Please ask once more.'])

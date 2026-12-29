@@ -23,6 +23,12 @@ object ResponseParse {
 
     fun detail(body: String): String? = detailPattern.find(body)?.groupValues?.get(1)
 
+    fun newPin(body: String): Boolean? = try {
+        org.json.JSONObject(body).getBoolean("new_pin")
+    } catch (e: org.json.JSONException) {
+        null
+    }
+
     fun sessionToken(body: String): String? =
         Regex("\"session_token\"\\s*:\\s*\"([A-Fa-f0-9]{64})\"").find(body)?.groupValues?.get(1)
 
