@@ -147,7 +147,7 @@ flowchart LR
 | `what should I categorize` | The unsorted recipients worth fixing first |
 | `anomalies` | Unusual transactions |
 | `dashboard` | Private one-time link to paste into the app's Account tab (download or delete your data) |
-| `pin`, `delete`, `help`, `help all` | How to change the PIN, erase everything, short and full list |
+| `pin`, `delete`, `help`, `all` | How to change the PIN, erase everything, short and full list |
 | anything else | A question. Charts arrive as images. |
 
 ### Admin on WhatsApp

@@ -234,7 +234,8 @@ def help_text(dashboard: bool = False) -> str:
             "  • \"Daily on/off\" (every evening) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaPilot- app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
             "  • \"Pin\" → how to change your PIN · \"Delete\" → erase your account and data\n"
-            "  • \"Clear\" → delete my recent replies and lock this chat · \"Settings\" → everything you can switch on or off\n"
+            "  • \"Clear\" → delete my recent replies and lock this chat\n"
+            "  • \"Private on/off\" → hide amounts in automatic messages · \"Reminders on/off\" · \"Voice on/off\" → voice notes\n"
             "\n**PLANNING**:\n"
             "  • \"Can I spend 2000 today?\" → checks your balance and regular payments\n"
             "  • \"Save 10000 by June\" · \"Goal\" · \"Goal off\" → savings goal\n"
@@ -257,7 +258,7 @@ SHORT_HELP = """**PesaPilot-** answers questions about your M-Pesa. Ask in Engli
 - "Save 10000 by June" to set a goal
 - *clear* to delete my replies and lock this chat
 
-Send *help all* for everything, or *settings* for summaries and privacy."""
+Send *all* for every command."""
 
 
 def _short_change(current: float, previous: float, previous_name: str) -> str:

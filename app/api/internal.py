@@ -500,8 +500,9 @@ def _handle_active(db, uid: str, row: Dict, raw_text: str, audio_b64: str = '') 
         return _gate(db, uid, row, 'admin:' + stripped[:200])
     if lowered in ('help', '/help', '?', 'menu', 'commands') or to_english(lowered) == 'help':
         return [SHORT_HELP + ('\n\nSend *admin* for invites and users.' if row.get('is_admin') else '')]
-    if lowered in ('help all', 'help full', '/help all'):
-        return [_clip(help_text(dashboard=False))]
+    if lowered in ('all', 'help all', 'help full', '/help all'):
+        first, heading, rest = help_text(dashboard=False).partition('**QUESTIONS**')
+        return [first.strip(), heading + rest]
     if lowered in ('upload', '/upload'):
         return [_retired_upload_text()]
     if lowered in ('link', '/link', 'pair'):
