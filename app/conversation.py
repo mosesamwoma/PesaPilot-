@@ -167,7 +167,8 @@ def _period_report(analyzer, state: ChatState, kind: str, full: bool) -> str:
         return long_text
     text = period_headline_text(report, kind)
     if not int((report.get('current') or {}).get('total_transactions') or 0):
-        return text
+        newest = analyzer.get_frame()['timestamp'].max()
+        return f'{text} Your latest transaction is from {newest:%d %b %Y}. If that looks old, open the PesaPilot- app so it can catch up.'
     state.more = long_text
     when = f'in {last_full_month()[0]:%B %Y}' if kind == 'monthly' else 'last week'
     options = [

@@ -297,7 +297,8 @@ def _match_category(q: str, frame: pd.DataFrame) -> Optional[str]:
 def _match_recipients(q: str, frame: pd.DataFrame, category: Optional[str]) -> Tuple[List[str], str]:
     if frame.empty:
         return [], ''
-    tokens = [t for t in re.findall(r"[a-z0-9&]+", q) if t not in _STOP and len(t) >= 3 and not t.isdigit()][:12]
+    words = dict.fromkeys(re.findall(r"[a-z0-9&]+", q))
+    tokens = [t for t in words if t not in _STOP and len(t) >= 3 and not t.isdigit()][:12]
     tokens = [t for t in tokens if t not in _FILLER or re.search(rf"\b(?:to|from|at|with|for)\s+(?:the\s+|a\s+)?{re.escape(t)}\b", q)]
     if category:
         cat_words = {w for words in CATEGORY_SYNONYMS.get(category, []) for w in words.split()} | {category}
