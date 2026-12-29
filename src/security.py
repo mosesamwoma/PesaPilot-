@@ -50,6 +50,22 @@ def extract_token(headers) -> Optional[str]:
     return None
 
 
+PIN_RE = re.compile(r'^[0-9]{4,12}$')
+WEAK_PINS = frozenset({
+    '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321',
+    '0123', '3210', '1212', '2580', '1122', '12345', '54321', '123456', '654321', '000000', '111111',
+    '1234567', '12345678', '123456789', '0000000', '00000000',
+})
+
+
+def pin_problem(pin: str) -> Optional[str]:
+    if not PIN_RE.fullmatch(pin):
+        return 'A PIN is 4 to 12 digits.'
+    if pin in WEAK_PINS:
+        return 'That PIN is too easy to guess. Choose another one.'
+    return None
+
+
 _CONTROL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]+')
 
 

@@ -32,6 +32,9 @@ GROUP_BY_COLUMNS = ('merchant_category', 'recipient', 'type', 'date', 'week', 'm
 TRANSACTION_TYPES = ('spending', 'income', 'all')
 MAX_TOP_N = 30
 MAX_CHART_ROWS = 200000
+PHONE_SCALE = (0.72, 0.8)
+PHONE_TOP_N = 8
+CORE_CHARTS = ('donut', 'bar', 'line', 'cashflow', 'balance', 'weekday', 'fees', 'forecast')
 
 _GROUP_WORDS = {
     'merchant_category': 'Category', 'recipient': 'Recipient', 'type': 'Type', 'date': 'Day', 'week': 'Week',
@@ -59,6 +62,7 @@ _TOTAL_TYPES = {
     'pie', 'donut', 'treemap', 'waffle', 'radar', 'pareto', 'stacked_bar', 'heatmap', 'hour_heatmap', 'rolling', 'calendar',
     'weekday', 'monthday',
 }
+_CHANGE_TYPES = {'line', 'area', 'column', 'rolling', 'calendar'}
 _FULL_HISTORY_TYPES = {'forecast': 180, 'health': 365, 'recurring': 365}
 
 _TYPE_RULES: List[Tuple[str, str]] = [
@@ -322,6 +326,8 @@ def _default_title(spec: Dict[str, Any]) -> str:
                    'count': 'Transactions', 'transaction_cost': 'M-Pesa fees', 'average': 'Average payment'}[metric]
         if spec.get('category_filter'):
             subject = f"{spec['category_filter'].title()} {subject.lower()}"
+        if spec.get('recipient_filter'):
+            subject = f"{subject} with {spec['recipient_filter'].title()}"
         group = spec.get('group_by')
         base = f"{subject} by {_GROUP_WORDS[group].lower()}" if group else subject
     label = spec.get('period_label')
@@ -376,15 +382,13 @@ def parse_chart_request(groq_client, description: str, custom: Iterable[str] = (
     if llm:
         if llm.get('category_filter') not in MpesaParser.CATEGORIES + custom:
             llm['category_filter'] = None
-        for key in ('chart_type', 'metric', 'group_by', 'transaction_type', 'category_filter', 'top_n', 'recipient_filter', 'title'):
+        for key in ('chart_type', 'metric', 'group_by', 'transaction_type', 'category_filter', 'top_n', 'recipient_filter'):
             if key in llm and llm[key] not in (None, '') and key not in explicit:
                 spec[key] = llm[key]
         if 'period' not in explicit:
             spec['date_from'], spec['date_to'] = llm.get('date_from'), llm.get('date_to')
         elif llm.get('recipient_filter') and not spec.get('recipient_filter'):
             spec['recipient_filter'] = llm['recipient_filter']
-        if isinstance(llm.get('title'), str) and llm['title'].strip():
-            spec['title'] = llm['title']
 
     spec = _normalise(spec, today)
     if spec['category_filter'] and spec['group_by'] == 'merchant_category':
@@ -482,6 +486,16 @@ def _finish(fig, theme: dict, multi_fig: bool) -> None:
     fig.text(0.995, 0.005, 'PesaPilot-', ha='right', va='bottom', fontsize=8, color=theme['muted'], alpha=0.6)
 
 
+def _apply_headline(ctx: Ctx, headline: str) -> None:
+    subtitle = ctx.title
+    if not headline or not subtitle or ctx.ax is None or ctx.ax.get_title() != subtitle:
+        return
+    ctx.ax.set_title(headline, fontsize=15, fontweight='bold', color=ctx.theme['text'], pad=30)
+    ctx.ax.annotate(subtitle, xy=(0.5, 1), xycoords='axes fraction', xytext=(0, 12), textcoords='offset points',
+                    ha='center', va='bottom', fontsize=10, color=ctx.theme['muted'])
+    ctx.spec['title'] = headline
+
+
 def render(df: pd.DataFrame, spec: Dict[str, Any], dark: bool = True, extra: Optional[dict] = None):
     chart = spec['chart_type']
     renderer = RENDERERS[chart]
@@ -494,6 +508,11 @@ def render(df: pd.DataFrame, spec: Dict[str, Any], dark: bool = True, extra: Opt
                 ctx = Ctx(df=df, spec=spec, theme=theme, fig=fig, ax=ax, standalone=True, extra=extra or {})
                 outcome = renderer.fn(ctx)
                 fig = ctx.fig
+                if spec.get('_auto_title'):
+                    _apply_headline(ctx, outcome.get('headline') or spec.get('_change') or '')
+                if not dark and not renderer.multi_fig:
+                    width, height = fig.get_size_inches()
+                    fig.set_size_inches(width * PHONE_SCALE[0], height * PHONE_SCALE[1], forward=True)
             _finish(fig, theme, renderer.multi_fig)
             return fig, outcome
         except ChartError as e:
@@ -546,7 +565,8 @@ def _supported_metric(chart: str, metric: str) -> str:
 
 
 def _suggestions(chart: str) -> List[str]:
-    return [RENDERERS[t].label for t in _RELATED.get(chart, ['bar', 'donut'])[:3] if t in RENDERERS]
+    related = [t for t in _RELATED.get(chart, []) if t in CORE_CHARTS]
+    return [RENDERERS[t].label for t in dict.fromkeys(related + list(CORE_CHARTS)) if t != chart][:3]
 
 
 def generate_dynamic_chart(analyzer, description: str, dark: bool = True, commentary: bool = True) -> Dict[str, Any]:
@@ -590,8 +610,12 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
         if spec.get('category_filter') and spec.get('group_by') is None and chart in _GROUPED_TYPES:
             spec['group_by'] = 'recipient'
             df = fetch_chart_data(analyzer.db, spec)
-        spec['top_n'] = spec['top_n'] or _DEFAULT_TOP_N.get(chart)
+        spec['top_n'] = spec['top_n'] or _DEFAULT_TOP_N.get(chart) or (
+            PHONE_TOP_N if not dark and chart in ('bar', 'lollipop', 'pareto') else None)
+        spec['_auto_title'] = not spec['title']
         spec['title'] = spec['title'] or _default_title(spec)
+        if chart in _CHANGE_TYPES and spec['metric'] == 'amount' and spec.get('group_by') not in ('merchant_category', 'recipient', 'type'):
+            spec['_change'] = _change_headline(analyzer, spec, newest)
         if renderer.needs == 'forecast':
             from src import forecasting
             uid = getattr(analyzer.db, 'get_user', lambda: None)() or 'anon'
@@ -626,6 +650,39 @@ def generate_from_spec(analyzer, spec: Dict[str, Any], description: str = '', da
     if note:
         summary = f"{summary} {note}"
     return _result(fig, spec, summary=summary, insight=insight, auto_reason=auto_reason, rows=len(df))
+
+
+def _change_headline(analyzer, spec: Dict[str, Any], newest: Optional[date]) -> str:
+    noun = {'spending': 'Spending', 'income': 'Income'}.get(spec['transaction_type'])
+    if not noun or not spec.get('date_from') or not spec.get('date_to') or newest is None:
+        return ''
+    start, asked_end = date.fromisoformat(spec['date_from']), date.fromisoformat(spec['date_to'])
+    end = min(asked_end, newest)
+    if end < start or spec.get('recipient_filter'):
+        return ''
+    whole_month = start.day == 1 and (end + timedelta(days=1)).day == 1 and (end - start).days < 31
+    before_end = start - timedelta(days=1)
+    before_start = before_end.replace(day=1) if whole_month else before_end - (end - start)
+    frame = analyzer.get_frame()
+    if frame.empty or pd.Timestamp(frame['date'].min()).date() > before_start:
+        return ''
+    rows = frame[frame['is_spend' if noun == 'Spending' else 'is_income']]
+    if spec.get('category_filter'):
+        rows = rows[rows['merchant_category'] == spec['category_filter']]
+        noun = f"{spec['category_filter'].title()} {noun.lower()}"
+
+    def total(first: date, last: date) -> float:
+        return float(rows.loc[(rows['date'] >= pd.Timestamp(first)) & (rows['date'] <= pd.Timestamp(last)), 'amount'].sum())
+
+    now, before = total(start, end), total(before_start, before_end)
+    if now <= 0 or before <= 0:
+        return ''
+    change = (now - before) / before * 100
+    if abs(change) < 1:
+        return f'{noun} stayed about the same'
+    amount = f'{now / before:.1f} times higher' if change >= 200 else f'{"up" if change > 0 else "down"} {abs(change):.0f}%'
+    earlier = f'{before_end:%B}' if whole_month else 'the day before' if start == end else f'the {(end - start).days + 1} days before'
+    return f'{noun} was {amount} vs {earlier}'
 
 
 def _stale_note(analyzer, spec: Dict[str, Any]) -> str:

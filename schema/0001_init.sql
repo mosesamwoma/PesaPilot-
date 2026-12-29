@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS users (
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS daily_summary boolean NOT NULL DEFAULT true;
 ALTER TABLE users ALTER COLUMN daily_summary SET DEFAULT true;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS private_summaries boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reminders boolean NOT NULL DEFAULT true;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS business_mode boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at);
 
 CREATE TABLE IF NOT EXISTS user_identities (
@@ -44,6 +48,9 @@ CREATE TABLE IF NOT EXISTS link_tokens (
     used_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE link_tokens DROP CONSTRAINT IF EXISTS link_tokens_purpose_check;
+ALTER TABLE link_tokens ADD CONSTRAINT link_tokens_purpose_check
+    CHECK (purpose IN ('upload', 'dashboard', 'pin', 'setpin'));
 CREATE INDEX IF NOT EXISTS idx_link_tokens_user ON link_tokens(user_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -180,6 +187,22 @@ CREATE TABLE IF NOT EXISTS anomalies (
 );
 CREATE INDEX IF NOT EXISTS idx_anomalies_user_created ON anomalies(user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS savings_goals (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    amount numeric(14, 2) NOT NULL CHECK (amount > 0 AND amount <= 1000000000),
+    due_on date NOT NULL,
+    started_on date NOT NULL,
+    CHECK (due_on > started_on)
+);
+
+CREATE TABLE IF NOT EXISTS usage_daily (
+    day date NOT NULL,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    questions integer NOT NULL DEFAULT 0 CHECK (questions >= 0),
+    unanswered integer NOT NULL DEFAULT 0 CHECK (unanswered >= 0),
+    PRIMARY KEY (day, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS outbox (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -224,6 +247,8 @@ ALTER TABLE budgets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE budget_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE anomaly_baselines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE anomalies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE savings_goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_daily ENABLE ROW LEVEL SECURITY;
 ALTER TABLE outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inbound_dedupe ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
@@ -322,6 +347,16 @@ DROP POLICY IF EXISTS anomalies_worker ON anomalies;
 CREATE POLICY anomalies_worker ON anomalies FOR ALL TO pp_worker
     USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
 
+DROP POLICY IF EXISTS savings_goals_worker ON savings_goals;
+CREATE POLICY savings_goals_worker ON savings_goals FOR ALL TO pp_worker
+    USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS savings_goals_api ON savings_goals;
+CREATE POLICY savings_goals_api ON savings_goals FOR SELECT TO pp_api
+    USING (user_id = (SELECT current_user_id()));
+DROP POLICY IF EXISTS usage_daily_worker ON usage_daily;
+CREATE POLICY usage_daily_worker ON usage_daily FOR ALL TO pp_worker
+    USING (user_id = (SELECT current_user_id())) WITH CHECK (user_id = (SELECT current_user_id()));
+
 DROP POLICY IF EXISTS outbox_worker ON outbox;
 CREATE POLICY outbox_worker ON outbox FOR SELECT TO pp_worker USING (true);
 DROP POLICY IF EXISTS inbound_dedupe_worker ON inbound_dedupe;
@@ -401,7 +436,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
+CREATE OR REPLACE FUNCTION apply_pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
     RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
@@ -410,9 +445,6 @@ DECLARE
     v_failed integer;
     v_lock integer;
 BEGIN
-    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
-        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
-    END IF;
     SELECT pin_locked_until, pin_failed_count INTO v_locked, v_failed
       FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
     IF NOT FOUND THEN
@@ -439,6 +471,18 @@ BEGIN
         RETURN 'locked';
     END IF;
     RETURN 'wrong';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION pin_attempt(p_user uuid, p_success boolean, p_lock_seconds integer, p_extend boolean)
+    RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN apply_pin_attempt(p_user, p_success, p_lock_seconds, p_extend);
 END;
 $$;
 
@@ -472,13 +516,13 @@ BEGIN
     IF p_ttl_seconds < 60 OR p_ttl_seconds > 3600 THEN
         RAISE EXCEPTION 'invalid ttl';
     END IF;
-    IF p_purpose NOT IN ('upload', 'dashboard') THEN
+    IF p_purpose NOT IN ('upload', 'dashboard', 'pin', 'setpin') THEN
         RAISE EXCEPTION 'invalid purpose';
     END IF;
     IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
         RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
     END IF;
-    PERFORM 1 FROM users WHERE id = p_user AND status = 'active' FOR UPDATE;
+    PERFORM 1 FROM users WHERE id = p_user AND (status = 'active' OR p_purpose = 'setpin') FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'inactive';
     END IF;
@@ -518,6 +562,110 @@ BEGIN
        AND EXISTS (SELECT 1 FROM users u WHERE u.id = lt.user_id AND u.status = 'active')
     RETURNING lt.user_id INTO v_user;
     RETURN v_user;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION pin_page(p_hash bytea) RETURNS TABLE (out_purpose text, out_pin_hash text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+    SELECT lt.purpose, CASE WHEN lt.purpose = 'pin' THEN u.pin_hash END
+      FROM link_tokens lt JOIN users u ON u.id = lt.user_id
+     WHERE lt.token_hash = p_hash AND lt.purpose IN ('pin', 'setpin')
+       AND lt.used_at IS NULL AND lt.expires_at > now()
+       AND (u.status = 'active' OR lt.purpose = 'setpin')
+$$;
+
+CREATE OR REPLACE FUNCTION pin_page_unlock(p_hash bytea, p_success boolean) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_user uuid;
+    v_command text;
+    v_result text;
+BEGIN
+    SELECT user_id INTO v_user FROM link_tokens
+     WHERE token_hash = p_hash AND purpose = 'pin' AND used_at IS NULL AND expires_at > now() FOR UPDATE;
+    IF v_user IS NULL THEN
+        RETURN 'invalid';
+    END IF;
+    v_result := apply_pin_attempt(v_user, p_success, 900, true);
+    IF v_result <> 'wrong' THEN
+        UPDATE link_tokens SET used_at = now() WHERE token_hash = p_hash;
+    END IF;
+    IF v_result = 'ok' THEN
+        SELECT substr(pending_command, 6) INTO v_command FROM users
+         WHERE id = v_user AND pending_command LIKE 'auth:%' AND pending_command_expires > now();
+        UPDATE users SET pending_command = NULL, pending_command_expires = NULL
+         WHERE id = v_user AND pending_command LIKE 'auth:%';
+        INSERT INTO outbox (user_id, kind, body, dedupe_key)
+            VALUES (v_user, 'unlocked', coalesce(nullif(v_command, ''), 'unlocked'), 'unlocked:' || encode(p_hash, 'hex'))
+            ON CONFLICT (user_id, dedupe_key) DO NOTHING;
+    END IF;
+    RETURN v_result;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION pin_page_set(p_hash bytea, p_pin_hash text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+DECLARE
+    v_user uuid;
+    v_status text;
+    v_pending text;
+    v_body text;
+BEGIN
+    SELECT user_id INTO v_user FROM link_tokens
+     WHERE token_hash = p_hash AND purpose = 'setpin' AND used_at IS NULL AND expires_at > now() FOR UPDATE;
+    IF v_user IS NULL THEN
+        RETURN 'invalid';
+    END IF;
+    UPDATE link_tokens SET used_at = now() WHERE token_hash = p_hash;
+    SELECT status, CASE WHEN pending_command_expires > now() THEN pending_command END INTO v_status, v_pending
+      FROM users WHERE id = v_user FOR UPDATE;
+    IF v_status = 'pending_consent' AND v_pending = 'pin' THEN
+        v_body := 'welcome';
+    ELSIF v_status = 'active' AND v_pending IN ('newpin', 'resetpin') THEN
+        v_body := 'pin_saved';
+    ELSE
+        RETURN 'invalid';
+    END IF;
+    UPDATE users
+       SET status = 'active', pin_hash = p_pin_hash, consent_at = coalesce(consent_at, now()),
+           pin_failed_count = 0, pin_locked_until = NULL, pin_verified_until = NULL,
+           pending_command = NULL, pending_command_expires = NULL
+     WHERE id = v_user;
+    INSERT INTO outbox (user_id, kind, body, dedupe_key)
+        VALUES (v_user, 'unlocked', v_body, 'pinset:' || encode(p_hash, 'hex'))
+        ON CONFLICT (user_id, dedupe_key) DO NOTHING;
+    RETURN 'ok';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lock_user(p_user uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE users
+       SET pin_verified_until = NULL, pending_action = NULL, pending_action_expires = NULL,
+           pending_command = NULL, pending_command_expires = NULL
+     WHERE id = p_user;
+    UPDATE link_tokens SET used_at = now() WHERE user_id = p_user AND used_at IS NULL;
+    DELETE FROM sessions WHERE user_id = p_user;
+    DELETE FROM outbox WHERE user_id = p_user AND kind = 'unlocked' AND status IN ('pending', 'sending');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION touch_ingest(p_user uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_user IS NULL OR p_user IS DISTINCT FROM current_user_id() THEN
+        RAISE EXCEPTION 'user context mismatch' USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE users SET last_ingest_at = now() WHERE id = p_user;
 END;
 $$;
 
@@ -590,6 +738,15 @@ BEGIN
         RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active' AND u.monthly_summary;
     ELSIF p_kind = 'budgets' THEN
         RETURN QUERY SELECT DISTINCT b.user_id FROM budgets b JOIN users u ON u.id = b.user_id WHERE u.status = 'active';
+    ELSIF p_kind = 'reminders' THEN
+        RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active' AND u.reminders;
+    ELSIF p_kind = 'first_sync' THEN
+        RETURN QUERY SELECT u.id FROM users u WHERE u.status = 'active'
+            AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.user_id = u.id AND o.dedupe_key = 'first_fact')
+            AND NOT EXISTS (SELECT 1 FROM device_batches b WHERE b.user_id = u.id AND b.status IN ('pending', 'processing'))
+            AND EXISTS (SELECT 1 FROM transactions t WHERE t.user_id = u.id)
+            AND (SELECT min(d.created_at) > now() - interval '1 day' AND max(d.last_sync_at) < now() - interval '60 seconds'
+                   FROM devices d WHERE d.user_id = u.id);
     ELSE
         RAISE EXCEPTION 'unknown kind';
     END IF;
@@ -623,8 +780,9 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION claim_outbox(p_limit integer)
-    RETURNS TABLE (out_id bigint, out_user_id uuid, out_body text)
+DROP FUNCTION IF EXISTS claim_outbox(integer);
+CREATE FUNCTION claim_outbox(p_limit integer)
+    RETURNS TABLE (out_id bigint, out_user_id uuid, out_kind text, out_body text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -633,14 +791,14 @@ BEGIN
         SELECT o.id FROM outbox o
          WHERE o.status IN ('pending', 'sending') AND o.available_at <= now()
            AND (o.lease_until IS NULL OR o.lease_until < now())
-         ORDER BY o.available_at, o.id
+         ORDER BY (o.kind = 'unlocked') DESC, o.available_at, o.id
          LIMIT least(greatest(coalesce(p_limit, 1), 1), 100)
          FOR UPDATE SKIP LOCKED
     )
     UPDATE outbox o
        SET status = 'sending', attempts = o.attempts + 1, lease_until = now() + interval '60 seconds'
       FROM picked p WHERE o.id = p.id
-    RETURNING o.id, o.user_id, o.body;
+    RETURNING o.id, o.user_id, o.kind, o.body;
 END;
 $$;
 
@@ -649,10 +807,15 @@ CREATE OR REPLACE FUNCTION ack_outbox(p_id bigint, p_delivered boolean) RETURNS 
 AS $$
 DECLARE
     v_attempts integer;
+    v_kind text;
 BEGIN
-    SELECT attempts INTO v_attempts FROM outbox WHERE id = p_id AND status = 'sending' FOR UPDATE;
+    SELECT attempts, kind INTO v_attempts, v_kind FROM outbox WHERE id = p_id AND status = 'sending' FOR UPDATE;
     IF v_attempts IS NULL THEN
         RETURN false;
+    END IF;
+    IF v_kind = 'unlocked' AND (p_delivered OR v_attempts >= 5) THEN
+        DELETE FROM outbox WHERE id = p_id;
+        RETURN true;
     END IF;
     IF p_delivered THEN
         UPDATE outbox SET status = 'sent', sent_at = now(), lease_until = NULL WHERE id = p_id;
@@ -677,6 +840,8 @@ BEGIN
     DELETE FROM audit_log WHERE at < now() - interval '90 days';
     DELETE FROM outbox WHERE status = 'sent' AND sent_at < now() - interval '40 days';
     DELETE FROM outbox WHERE status = 'failed' AND created_at < now() - interval '40 days';
+    DELETE FROM outbox WHERE kind = 'unlocked' AND created_at < now() - interval '1 hour';
+    DELETE FROM usage_daily WHERE day < current_date - 400;
     DELETE FROM join_codes WHERE expires_at < now() - interval '1 day';
     DELETE FROM device_codes WHERE expires_at < now() - interval '1 day';
     DELETE FROM device_batches WHERE status IN ('done', 'failed') AND created_at < now() - interval '7 days';
@@ -1073,12 +1238,14 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 GRANT USAGE ON SCHEMA app TO pp_api, pp_worker, pp_query;
 
 GRANT SELECT (id, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
+              private_summaries, reminders, business_mode, voice_notes,
               import_sealed_at, last_ingest_at, created_at) ON users TO pp_api;
 GRANT SELECT (id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
-              pin_hash, pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
+              private_summaries, reminders, business_mode, voice_notes, pin_hash, pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
               pending_command_expires, pending_action, pending_action_expires, import_sealed_at,
               last_ingest_at, llm_used_on, llm_used_count, created_at, last_seen_at) ON users TO pp_worker;
-GRANT UPDATE (status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary, pin_hash,
+GRANT UPDATE (status, consent_version, consent_at, daily_summary, weekly_summary, monthly_summary,
+              private_summaries, reminders, business_mode, voice_notes, pin_hash,
               pin_verified_until, pin_failed_count, pin_locked_until, pending_command,
               pending_command_expires, pending_action, pending_action_expires, last_seen_at) ON users TO pp_worker;
 
@@ -1093,6 +1260,9 @@ GRANT SELECT, UPDATE ON import_batches TO pp_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anomaly_baselines TO pp_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON anomalies TO pp_worker;
 GRANT SELECT ON outbox TO pp_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON savings_goals TO pp_worker;
+GRANT SELECT ON savings_goals TO pp_api;
+GRANT SELECT, INSERT, UPDATE ON usage_daily TO pp_worker;
 GRANT SELECT, INSERT, DELETE ON inbound_dedupe TO pp_worker;
 GRANT INSERT ON audit_log TO pp_api, pp_worker;
 
@@ -1102,6 +1272,11 @@ GRANT EXECUTE ON FUNCTION exchange_link(bytea, bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION resolve_session(bytea, integer) TO pp_api;
 GRANT EXECUTE ON FUNCTION peek_link_token(bytea, text) TO pp_api;
 GRANT EXECUTE ON FUNCTION consume_link_token(bytea, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION pin_page(bytea) TO pp_api;
+GRANT EXECUTE ON FUNCTION pin_page_unlock(bytea, boolean) TO pp_api;
+GRANT EXECUTE ON FUNCTION pin_page_set(bytea, text) TO pp_api;
+GRANT EXECUTE ON FUNCTION lock_user(uuid) TO pp_worker;
+GRANT EXECUTE ON FUNCTION touch_ingest(uuid) TO pp_worker;
 GRANT EXECUTE ON FUNCTION issue_link_token(uuid, bytea, integer, text) TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION delete_current_user() TO pp_api, pp_worker;
 GRANT EXECUTE ON FUNCTION identify_user(bytea[], text) TO pp_worker;

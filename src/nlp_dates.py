@@ -18,13 +18,13 @@ class Period:
         return self.date_from is None and self.date_to is None
 
 
-_MONTHS = {
+MONTH_NUMBERS = {
     'january': 1, 'jan': 1, 'february': 2, 'feb': 2, 'march': 3, 'mar': 3, 'april': 4, 'apr': 4,
     'may': 5, 'june': 6, 'jun': 6, 'july': 7, 'jul': 7, 'august': 8, 'aug': 8,
     'september': 9, 'sep': 9, 'sept': 9, 'october': 10, 'oct': 10, 'november': 11, 'nov': 11,
     'december': 12, 'dec': 12,
 }
-_MONTH_ALT = '|'.join(sorted(_MONTHS, key=len, reverse=True))
+_MONTH_ALT = '|'.join(sorted(MONTH_NUMBERS, key=len, reverse=True))
 _NUMBER_WORDS = {
     'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9,
     'ten': 10, 'eleven': 11, 'twelve': 12, 'fourteen': 14, 'fifteen': 15, 'twenty': 20, 'thirty': 30,
@@ -151,8 +151,8 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
 
     m = _DAY_RANGE_RE.search(q)
     if m and not (m[4] == 'may' and not _MAY_CONTEXT_RE.search(q) and not re.search(r'\d\s*(?:st|nd|rd|th)?\s*may\b', q)):
-        month2 = _MONTHS[m[4]]
-        month1 = _MONTHS[m[2]] if m[2] else month2
+        month2 = MONTH_NUMBERS[m[4]]
+        month1 = MONTH_NUMBERS[m[2]] if m[2] else month2
         year = int(m[5]) if m[5] else _recent_month_year(month2, today)
         start = _safe_date(year if month1 <= month2 else year - 1, month1, int(m[1]))
         end = _safe_date(year, month2, int(m[3]))
@@ -168,7 +168,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
             month_name, day, year_text = m[1], int(m[2]), m[3]
         if month_name == 'may' and order == 'md' and not _MAY_CONTEXT_RE.search(q) and not re.search(r'\bmay\s+\d', q):
             continue
-        month = _MONTHS[month_name]
+        month = MONTH_NUMBERS[month_name]
         year = int(year_text) if year_text else _recent_month_year(month, today)
         single = _safe_date(year, month, day)
         if single and single > today and not year_text:
@@ -259,7 +259,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
 
     m = _MONTH_RANGE_RE.search(q)
     if m and not (m[1] == 'may' and not _MAY_CONTEXT_RE.search(q)) and not (m[3] == 'may' and not _MAY_CONTEXT_RE.search(q)):
-        m1, m2 = _MONTHS[m[1]], _MONTHS[m[3]]
+        m1, m2 = MONTH_NUMBERS[m[1]], MONTH_NUMBERS[m[3]]
         y2 = int(m[4]) if m[4] else _recent_month_year(m2, today)
         y1 = int(m[2]) if m[2] else (y2 if m1 <= m2 else y2 - 1)
         start = date(y1, m1, 1)
@@ -269,7 +269,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
 
     m = _MONTH_YEAR_RE.search(q)
     if m and not (m[1] == 'may' and not _MAY_CONTEXT_RE.search(q)):
-        month, year = _MONTHS[m[1]], int(m[2])
+        month, year = MONTH_NUMBERS[m[1]], int(m[2])
         start, end = _month_bounds(year, month)
         return Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))
 
@@ -277,7 +277,7 @@ def resolve_period(text: str, today: Optional[date] = None) -> Optional[Period]:
     if m:
         name = m[1]
         if name != 'may' or _MAY_CONTEXT_RE.search(q):
-            month = _MONTHS[name]
+            month = MONTH_NUMBERS[name]
             year = _recent_month_year(month, today)
             start, end = _month_bounds(year, month)
             return Period(start, min(end, today) if end > today else end, start.strftime('%B %Y'))

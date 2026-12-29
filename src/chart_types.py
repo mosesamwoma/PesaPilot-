@@ -198,8 +198,17 @@ def _legend_outside(ax, theme: dict, title: Optional[str] = None, **kwargs) -> N
               fontsize=8, title_fontsize=9, **kwargs)
 
 
-def _out(summary: str, *facts: str) -> Dict[str, Any]:
-    return {'summary': summary, 'facts': [summary, *facts]}
+def _out(summary: str, *facts: str, headline: str = '') -> Dict[str, Any]:
+    return {'summary': summary, 'facts': [summary, *facts], 'headline': headline}
+
+
+def _share_headline(ctx: 'Ctx', name: Any, share: float) -> str:
+    if ctx.metric != 'amount':
+        return ''
+    verb = {'spending': 'took', 'income': 'brought in'}.get(ctx.spec.get('transaction_type'), 'made up')
+    noun = {'spending': 'your spending', 'income': 'your income'}.get(ctx.spec.get('transaction_type'), 'the total')
+    label = clean_text(name, 24)
+    return f"{label.title() if ctx.key == 'merchant_category' else label} {verb} {share:.0f}% of {noun}"
 
 
 def render_bar(ctx: Ctx) -> Dict:
@@ -211,8 +220,8 @@ def render_bar(ctx: Ctx) -> Dict:
     total = float(series.sum())
     top = series.head(ctx.top_n).iloc[::-1]
     ctx.resize(len(top), 'h')
-    colors = sns.color_palette('crest', n_colors=len(top))
-    labels = [clean_text(i, 34) for i in top.index.astype(str)]
+    colors = [ctx.theme['accent']] * (len(top) - 1) + [ctx.theme['accent2']]
+    labels = [clean_text(i, 24) for i in top.index.astype(str)]
     bars = ctx.ax.barh(labels, top.values, color=colors, edgecolor=ctx.theme['bg'], linewidth=0.6, height=0.65)
     peak = float(top.max())
     for bar, value in zip(bars, top.values):
@@ -225,7 +234,8 @@ def render_bar(ctx: Ctx) -> Dict:
     ctx.style()
     name, value = series.index[0], float(series.iloc[0])
     share = f" ({value / total * 100:.0f}% of the total)" if ctx.metric != 'average' and total else ''
-    return _out(f"Top: {clean_text(name)} at {fmt_value(ctx.metric, value)}{share}, across {len(series)} groups.")
+    return _out(f"Top: {clean_text(name)} at {fmt_value(ctx.metric, value)}{share}, across {len(series)} groups.",
+                headline=_share_headline(ctx, name, value / total * 100) if total else '')
 
 
 def render_column(ctx: Ctx) -> Dict:
@@ -348,7 +358,9 @@ def render_cashflow(ctx: Ctx) -> Dict:
     return _out(
         f"Money in {fmt_value('amount', frame['Income'].sum())}, money out {fmt_value('amount', frame['Spending'].sum())}: "
         f"net {'+' if kept >= 0 else '-'}{fmt_value('amount', abs(kept))} across {len(frame)} {unit}s.",
-        f"Best {unit}: {best.strftime(fmt)} (net {frame['Net'].max():+,.0f}); weakest: {worst.strftime(fmt)} (net {frame['Net'].min():+,.0f}).")
+        f"Best {unit}: {best.strftime(fmt)} (net {frame['Net'].max():+,.0f}); weakest: {worst.strftime(fmt)} (net {frame['Net'].min():+,.0f}).",
+        headline=(f"You kept {fmt_value('amount', kept)} of what came in" if kept >= 0
+                  else f"You spent {fmt_value('amount', -kept)} more than came in"))
 
 
 def render_waterfall(ctx: Ctx) -> Dict:
@@ -430,7 +442,8 @@ def render_pie(ctx: Ctx, donut: bool = False) -> Dict:
                       labelcolor=ctx.theme['text'], fontsize=8, columnspacing=1.0, handlelength=1.0)
     ctx.style(despine=False)
     return _out(f"{clean_text(series.index[0])} is the largest share at {fmt_value(ctx.metric, series.iloc[0])} "
-                f"({series.iloc[0] / total * 100:.0f}%).")
+                f"({series.iloc[0] / total * 100:.0f}%).",
+                headline=_share_headline(ctx, series.index[0], series.iloc[0] / total * 100))
 
 
 def render_donut(ctx: Ctx) -> Dict:
@@ -1052,6 +1065,7 @@ def render_line(ctx: Ctx, area: bool = False) -> Dict:
         ctx.ax.annotate(f"Peak {fmt_value(metric, daily.max())}\n{peak_name}", (peak_idx, daily.max()),
                         xytext=(12, -6), textcoords='offset points', fontsize=8, color=ctx.theme['text'],
                         arrowprops={'arrowstyle': '-', 'color': ctx.theme['muted']})
+        ctx.ax.set_ylim(top=float(daily.max()) * 1.35 if daily.max() > 0 else 1)
         ctx.ax.legend(loc='upper left')
         ctx.ax.set_ylabel(f"{ctx.metric_label}")
         summary = f"Peak: {peak_name} at {fmt_value(metric, daily.max())}. "
@@ -1250,7 +1264,7 @@ def render_balance(ctx: Ctx) -> Dict:
     low_pos, high_pos = int(np.argmin(values)), int(np.argmax(values))
     late = low_pos >= len(values) - 3
     for pos, label, color, offset, align in (
-        (low_pos, 'Lowest', ctx.theme['bad'], (-12 if late else 0, -34), 'right' if late else 'center'),
+        (low_pos, 'Lowest', ctx.theme['bad'], (-12 if late else 0, 16), 'right' if late else 'center'),
         (high_pos, 'Highest', ctx.theme['good'], (6, 12), 'left'),
     ):
         ax.scatter([times[pos]], [values[pos]], color=color, s=46, zorder=5)
@@ -1268,7 +1282,8 @@ def render_balance(ctx: Ctx) -> Dict:
     ctx.style()
     change = float(values[-1] - values[0])
     return _out(f"Balance is KES {values[-1]:,.0f} now, {'up' if change >= 0 else 'down'} KES {abs(change):,.0f} over the period. "
-                f"Lowest KES {values[low_pos]:,.0f}, highest KES {values[high_pos]:,.0f}.")
+                f"Lowest KES {values[low_pos]:,.0f}, highest KES {values[high_pos]:,.0f}.",
+                headline=f"Your balance is {'up' if change >= 0 else 'down'} KES {abs(change):,.0f}")
 
 
 def render_weekday(ctx: Ctx) -> Dict:
@@ -1288,14 +1303,16 @@ def render_weekday(ctx: Ctx) -> Dict:
     ax.set_xticklabels([d[:3] for d in DAY_ORDER])
     mean_val = float(averages.mean())
     ax.axhline(mean_val, color=ctx.theme['accent3'], linestyle='--', linewidth=1.2, label=f"Typical day {fmt_value(ctx.metric, mean_val)}")
-    ax.set_ylabel(f"Average {ctx.metric_label.lower()} on that weekday")
+    ax.set_ylabel(f"Average {ctx.metric_label[0].lower()}{ctx.metric_label[1:]} on that weekday")
     ax.set_ylim(top=float(averages.max()) * 1.18 if averages.max() > 0 else 1)
     thousands(ax)
     ax.legend(loc='upper right')
     ctx.style()
     cheapest = int(np.argmin(averages.values))
     return _out(f"{DAY_ORDER[peak]} is your heaviest day at {fmt_value(ctx.metric, averages.iloc[peak])} on average; "
-                f"{DAY_ORDER[cheapest]} is the lightest at {fmt_value(ctx.metric, averages.iloc[cheapest])}.")
+                f"{DAY_ORDER[cheapest]} is the lightest at {fmt_value(ctx.metric, averages.iloc[cheapest])}.",
+                headline=(f"{DAY_ORDER[peak]} is your most expensive day"
+                          if ctx.metric == 'amount' and ctx.spec.get('transaction_type') == 'spending' else ''))
 
 
 def render_monthday(ctx: Ctx) -> Dict:
@@ -1378,11 +1395,13 @@ def render_fees(ctx: Ctx) -> Dict:
     ax.set_xticks(list(positions))
     ax.set_xticklabels([m.strftime('%b %Y') for m in monthly.index])
     ax.set_ylabel('Fees (KES)')
+    ax.set_ylim(top=float(monthly.max()) * 1.35)
     thousands(ax)
     twin = ax.twinx()
     cumulative = monthly.cumsum()
     twin.plot(list(positions), cumulative.values, color=ctx.theme['accent2'], marker='o', linewidth=2, label='Running total')
     twin.set_ylabel('Running total (KES)')
+    twin.set_ylim(0, float(cumulative.max()) * 1.35)
     twin.tick_params(colors=ctx.theme['text'])
     thousands(twin)
     handles = ax.get_legend_handles_labels()[0] + twin.get_legend_handles_labels()[0]
@@ -1393,7 +1412,8 @@ def render_fees(ctx: Ctx) -> Dict:
     by_cat = df.groupby('merchant_category')['transaction_cost'].sum().sort_values(ascending=False)
     return _out(f"You paid KES {total:,.0f} in M-Pesa fees over {len(monthly)} month{'s' if len(monthly) != 1 else ''}, "
                 f"about KES {total / max(len(monthly), 1):,.0f} a month. Most of it came from {str(by_cat.index[0])} "
-                f"(KES {by_cat.iloc[0]:,.0f}).")
+                f"(KES {by_cat.iloc[0]:,.0f}).",
+                headline=f"M-Pesa fees cost you KES {total:,.0f}")
 
 
 def render_forecast(ctx: Ctx) -> Dict:
@@ -1422,7 +1442,8 @@ def render_forecast(ctx: Ctx) -> Dict:
     return _out(
         f"Next {h} days: about KES {forecast['total_predicted']:,.0f} (likely KES {forecast['total_lower']:,.0f} to "
         f"{forecast['total_upper']:,.0f}); trend {forecast['trend'].lower()}, risk {forecast['risk_level'].lower()}, "
-        f"confidence {forecast['confidence'].lower()}.")
+        f"confidence {forecast['confidence'].lower()}.",
+        headline=f"Expect to spend about KES {forecast['total_predicted']:,.0f} in {h} day{'' if h == 1 else 's'}")
 
 
 def render_health(ctx: Ctx) -> Dict:

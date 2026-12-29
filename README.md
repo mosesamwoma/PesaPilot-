@@ -103,7 +103,7 @@ One row per M-Pesa message, oldest first, UTF-8, every field quoted: `code`, `re
 
 > The currently released APK sends to the maintainer's PesaPilot- server. CSV export works without a server. To use your own server, build the PesaPilot- Android app from this repository with your server URL configured; see [the build instructions](#build).
 
-A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN. They install PesaPilot-, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
+A person registers on WhatsApp with an invite code, accepts the consent text and picks a PIN on a private web page. The PIN is never typed in WhatsApp: every answer about money needs it, one PIN opens the chat for 15 minutes, and the answer then arrives in the chat by itself. They install PesaPilot-, send `link`, and type the one-time code into the app. From then on the app imports the inbox once and sends each new message as it arrives. Pasted messages are refused, with a reminder to delete any PIN that was included.
 
 ```mermaid
 flowchart LR
@@ -120,8 +120,8 @@ flowchart LR
 | --- | --- |
 | `bot` | Holds the WhatsApp session, forwards direct messages, sends replies and charts. Never touches the database. |
 | `core` | Private API for the bot: registration, PIN checks, commands, questions, charts. Not reachable from the internet. |
-| `api` | The only public service, behind nginx: phone sync, one-time account links and account sessions. |
-| `worker` | Saves synced messages, queues daily, weekly and monthly summaries and budget alerts, purges expired data. |
+| `api` | The only public service, behind nginx: phone sync, the PIN page, one-time account links and account sessions. |
+| `worker` | Saves synced messages, queues summaries, budget alerts, payment reminders and cash questions, purges expired data. |
 | `migrate` | Creates roles and schema, seeds secrets, runs the admin tool. |
 
 ### What users can send
@@ -130,7 +130,16 @@ flowchart LR
 | --- | --- |
 | an invite code | Starts registration |
 | `link`, `devices`, `unlink` | Connect, list or remove PesaPilot- phones |
-| `today`, `week`, `month` | Summaries |
+| `today`, `week`, `month` | Short summaries, then `more` or a number for details |
+| `clear` | Deletes the bot's replies from the last 2 days, ends the PIN session and signs out app sessions |
+| `settings` | Private summaries, reminders, business mode and voice notes on or off |
+| `can I spend 2000 today` | Checks balance, coming payments and usual spending |
+| `save 10000 by June`, `goal` | Savings goal and progress |
+| `how much have I sent Kelvin and got back` | Money between two people |
+| `sort`, `cash food` | Fix categories one by one, and say what a withdrawal was for |
+| `sales today`, `best customers` | Business view |
+| `charts`, `charts all` | Eight main charts, or every type |
+| `nimetumia pesa ngapi wiki hii` | Common questions in Swahili and Sheng |
 | `daily on/off`, `weekly on/off`, `monthly on/off` | Automatic summaries (daily at 22:00 Nairobi time) |
 | `set budget food 5000`, `budgets` | Budgets and status |
 | `categorize Adan as food`, `uncategorize Adan`, `category rules` | Fix categories |
@@ -138,7 +147,7 @@ flowchart LR
 | `what should I categorize` | The unsorted recipients worth fixing first |
 | `anomalies` | Unusual transactions |
 | `dashboard` | Private one-time link to paste into the app's Account tab (download or delete your data) |
-| `pin`, `delete`, `help` | Change PIN, erase everything, full list |
+| `pin`, `delete`, `help`, `help all` | Change PIN, erase everything, short and full list |
 | anything else | A question. Charts arrive as images. |
 
 ---
@@ -223,6 +232,7 @@ alias pp-admin='docker compose run --rm migrate python scripts/admin.py'
 docker compose ps
 docker compose logs -f core worker bot
 pp-admin users
+pp-admin usage --days 30
 pp-admin codes
 pp-admin reset-pin --user <first 8 characters of the id>
 ./scripts/backup.sh
@@ -251,7 +261,7 @@ Everything lives in `.env` (see `.env.example`).
 | `PP_LLM_DAILY_LIMIT`, `PP_AI_PER_MIN` | `20`, `20` | AI limits. `0` removes the cap. |
 | `PP_DAILY_SUMMARY_HOUR` | `22` | Nairobi hour for the daily summary. |
 | `BOT_PROXY_URL` | unset | Outbound proxy if WhatsApp refuses a datacenter IP. |
-| `GROQ_API_KEY`, `LLM_MODEL_FAST`, `LLM_MODEL_SMART` | unset, `openai/gpt-oss-20b`, `openai/gpt-oss-120b` | Optional AI. Question text and computed summaries are sent, never raw messages. |
+| `GROQ_API_KEY`, `LLM_MODEL_FAST`, `LLM_MODEL_SMART`, `LLM_MODEL_VOICE` | unset, `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `whisper-large-v3-turbo` | Optional AI. Question text and computed summaries are sent, never raw messages. Names from the user's history are replaced with labels first. Voice recordings are sent only for users who turned them on. |
 | `DASHBOARD_PASSWORD`, `DASHBOARD_DATA_DIR`, `DASHBOARD_STATE_DIR` | unset, `data/raw`, `data/processed` | Dashboard on your computer. |
 
 ---
@@ -262,7 +272,7 @@ Any single layer can fail, so each one limits what the next has to trust.
 
 - **Your computer.** The dashboard reads local files only (the one thing that can leave is a question's text if you set `GROQ_API_KEY`), refuses to run on a server, locks out repeated wrong passwords and writes its state files with owner-only permissions. CSV loading caps file size and count, ignores symlinks that point outside the folder and treats every field as untrusted text.
 - **The phone.** PesaPilot- stores only messages from `MPESA`, encrypted with a key that never leaves the Android Keystore. Backups are off, traffic is HTTPS only with redirects refused, and the CSV writer neutralises spreadsheet formulas.
-- **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused.
+- **Identity.** WhatsApp numbers are never stored in the clear (HMAC lookup, AES-256-GCM address). Registration needs an invite code. PINs are PBKDF2-SHA256 with 600,000 iterations over a peppered value, with escalating lockouts. Trivial PINs are refused. The PIN is entered on an HTTPS page through a one-time link, never in the chat.
 - **Isolation.** PostgreSQL row-level security separates every user. API and worker roles are not owners and cannot bypass it. Sensitive operations are `SECURITY DEFINER` functions with a pinned `search_path`.
 - **Questions to SQL.** Generated SQL runs at temperature zero through a pattern allow list, read-only, with a timeout, as a role that reads two tables under row-level security. The offline dashboard never runs generated SQL.
 - **Network.** Only nginx is public. `core` and `worker` publish nothing. Bodies are capped, hosts allow-listed, and rate limits apply per user and per address.
@@ -336,7 +346,7 @@ Open the **Account** tab, send `dashboard` to PesaPilot- on WhatsApp, copy the p
 
 A new user first registers with PesaPilot- on WhatsApp (invite code, consent, PIN). Then:
 
-1. Send `link` on WhatsApp and enter your PIN. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
+1. Send `link` on WhatsApp and enter your PIN on the page it opens. You get a code like `K7QD-4MXP-9T`, valid once for 10 minutes.
 2. Type it into PesaPilot- and tap **Link this phone**.
 3. The app imports the M-Pesa messages already on the phone and then sends each new one as it arrives. Send `devices` on WhatsApp to see the phone listed. Remove it with **Unlink this phone** or `unlink` on WhatsApp. Tap **Download my data (JSON)** to save everything PesaPilot- stores about you: transactions, budgets and settings.
 

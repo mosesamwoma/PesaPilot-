@@ -1375,7 +1375,7 @@ Columns:
             return None
         return self._fetch_one(
             "SELECT id::text AS id, wa_jid_enc, status, consent_version, consent_at, daily_summary, weekly_summary, "
-            "monthly_summary, pin_hash, pin_failed_count, "
+            "monthly_summary, private_summaries, reminders, business_mode, voice_notes, pin_hash, pin_failed_count, "
             "coalesce(pin_verified_until > now(), false) AS pin_verified, "
             "coalesce(pin_locked_until > now(), false) AS pin_locked, "
             "CASE WHEN pending_command_expires > now() THEN pending_command END AS pending_command, "
@@ -1458,7 +1458,10 @@ Columns:
         ) > 0
 
     def set_summary_flag(self, user_id: str, kind: str, enabled: bool) -> bool:
-        column = {'daily': 'daily_summary', 'weekly': 'weekly_summary', 'monthly': 'monthly_summary'}.get(kind)
+        column = {
+            'daily': 'daily_summary', 'weekly': 'weekly_summary', 'monthly': 'monthly_summary',
+            'private': 'private_summaries', 'reminders': 'reminders', 'business': 'business_mode', 'voice': 'voice_notes',
+        }.get(kind)
         if column is None:
             return False
         return self._execute(
@@ -1476,11 +1479,69 @@ Columns:
         )
         return str(row['result']) if row else 'locked'
 
-    def clear_pin_verification(self, user_id: str) -> None:
-        self._execute(
-            "UPDATE users SET pin_verified_until = NULL WHERE id = %s::uuid",
-            (user_id,), user_id=None,
+    def lock_user(self, user_id: str) -> None:
+        self._fetch_one("SELECT app.lock_user(%s::uuid) AS ok", (user_id,), user_id=user_id)
+
+    def record_consent(self, user_id: str, consent_version: str) -> bool:
+        return self._execute(
+            "UPDATE users SET consent_version = %s, consent_at = now() WHERE id = %s::uuid AND status = 'pending_consent'",
+            (consent_version[:60], user_id), user_id=None,
+        ) > 0
+
+    def pin_page(self, token_hash: bytes) -> Optional[Dict]:
+        return self._fetch_one(
+            "SELECT out_purpose AS purpose, out_pin_hash AS pin_hash FROM app.pin_page(%s::bytea)",
+            (token_hash,), user_id=None,
         )
+
+    def pin_page_unlock(self, token_hash: bytes, success: bool) -> str:
+        row = self._fetch_one(
+            "SELECT app.pin_page_unlock(%s::bytea, %s) AS result", (token_hash, bool(success)), user_id=None,
+        )
+        return str(row['result']) if row else 'invalid'
+
+    def pin_page_set(self, token_hash: bytes, pin_hash: str) -> str:
+        row = self._fetch_one(
+            "SELECT app.pin_page_set(%s::bytea, %s) AS result", (token_hash, pin_hash), user_id=None,
+        )
+        return str(row['result']) if row else 'invalid'
+
+    def count_question(self, user_id: str, answered: bool) -> None:
+        self._execute(
+            "INSERT INTO usage_daily (day, user_id, questions, unanswered) "
+            "VALUES ((now() AT TIME ZONE 'Africa/Nairobi')::date, %s::uuid, 1, %s) "
+            "ON CONFLICT (day, user_id) DO UPDATE SET questions = usage_daily.questions + 1, "
+            "unanswered = usage_daily.unanswered + EXCLUDED.unanswered",
+            (user_id, 0 if answered else 1), user_id=user_id,
+        )
+
+    def get_goal(self, user_id: str) -> Optional[Dict]:
+        return self._fetch_one(
+            "SELECT amount::float8 AS amount, due_on::text AS due_on, started_on::text AS started_on "
+            "FROM savings_goals WHERE user_id = %s::uuid",
+            (user_id,), user_id=user_id,
+        )
+
+    def set_goal(self, user_id: str, amount: float, due_on: date, started_on: date) -> None:
+        self._execute(
+            "INSERT INTO savings_goals (user_id, amount, due_on, started_on) VALUES (%s::uuid, %s, %s, %s) "
+            "ON CONFLICT (user_id) DO UPDATE SET amount = EXCLUDED.amount, due_on = EXCLUDED.due_on, "
+            "started_on = EXCLUDED.started_on",
+            (user_id, round(float(amount), 2), due_on, started_on), user_id=user_id,
+        )
+
+    def delete_goal(self, user_id: str) -> bool:
+        return self._execute("DELETE FROM savings_goals WHERE user_id = %s::uuid", (user_id,), user_id=user_id) > 0
+
+    def set_transaction_category(self, user_id: str, transaction_id: str, category: str) -> bool:
+        changed = self._execute(
+            "UPDATE transactions SET auto_category = coalesce(auto_category, category), category = %s "
+            "WHERE user_id = %s::uuid AND transaction_id = %s",
+            (category, user_id, transaction_id), user_id=user_id,
+        ) > 0
+        if changed:
+            self._execute("SELECT app.touch_ingest(%s::uuid)", (user_id,), user_id=user_id)
+        return changed
 
     def delete_user(self, user_id: str) -> bool:
         row = self._fetch_one("SELECT app.delete_current_user() AS deleted", (), user_id=user_id)
@@ -1626,7 +1687,7 @@ Columns:
         from src.crypto import decrypt_jid
 
         rows = self._fetch_all(
-            "SELECT o.out_id::text AS id, o.out_user_id::text AS user_id, u.wa_jid_enc, o.out_body AS body "
+            "SELECT o.out_id::text AS id, o.out_user_id::text AS user_id, u.wa_jid_enc, o.out_kind AS kind, o.out_body AS body "
             "FROM app.claim_outbox(%s) o JOIN users u ON u.id = o.out_user_id",
             (max(1, min(int(limit), 100)),),
             user_id=None,
@@ -1639,7 +1700,7 @@ Columns:
                 logger.warning('Skipping outbox item %s with undecryptable JID: %s', row.get('id'), exc)
                 self.ack_outbox(int(row['id']), False)
                 continue
-            result.append({'id': int(row['id']), 'user_id': row['user_id'], 'jid': jid, 'body': row['body']})
+            result.append({'id': int(row['id']), 'user_id': row['user_id'], 'jid': jid, 'kind': row['kind'], 'body': row['body']})
         return result
 
     def ack_outbox(self, outbox_id: int, delivered: bool) -> bool:

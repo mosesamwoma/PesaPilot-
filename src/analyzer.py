@@ -10,6 +10,7 @@ import pandas as pd
 from src.chat_common import normalize_category
 from src.database import PostgresDB
 from src.groq_client import GroqClient
+from src.name_mask import NameMask
 from src.parse_sms import MpesaParser
 from src.security import sanitize_for_prompt
 from src.sql_guard import is_safe_select_sql
@@ -100,6 +101,7 @@ class MpesaAnalyzer:
         else:
             raise ValueError('MpesaAnalyzer needs a database handle or a user_id')
         self.groq = GroqClient(cache_namespace=self.db.get_user() or 'anon')
+        self.groq.mask_source = self._name_mask
         self._cache: Dict = {}
         self._cache_lock = threading.RLock()
 
@@ -143,6 +145,15 @@ class MpesaAnalyzer:
         frame = self.db.get_frame(days=days)
         self._cache_set(key, frame)
         return frame
+
+    def _name_mask(self) -> NameMask:
+        key = self._cache_key('name_mask')
+        mask = self._cache_get(key)
+        if mask is None:
+            frame = self.get_frame()
+            mask = NameMask([] if frame is None or frame.empty else frame['recipient'].dropna().unique())
+            self._cache_set(key, mask)
+        return mask
 
     def custom_categories(self) -> List[str]:
         frame = self.get_frame()

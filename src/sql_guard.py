@@ -20,7 +20,7 @@ _ALLOWED_TABLES = frozenset({'transactions', 'budgets'})
 _SENSITIVE_TABLES = frozenset({
     'users', 'user_identities', 'link_tokens', 'sessions', 'imports', 'import_batches',
     'outbox', 'inbound_dedupe', 'audit_log', 'join_codes', 'context_key',
-    'anomalies', 'anomaly_baselines', 'schema_migrations',
+    'anomalies', 'anomaly_baselines', 'schema_migrations', 'savings_goals', 'usage_daily',
 })
 _CTE_NAME = re.compile(r'(?:\bwith|,)\s*([a-z_][a-z0-9_]*)\s*(?:\([^)]*\))?\s+as\s*\(', re.IGNORECASE)
 _RELATION = re.compile(r'\b(?:from|join)\s+([a-z_][a-z0-9_]*)', re.IGNORECASE)

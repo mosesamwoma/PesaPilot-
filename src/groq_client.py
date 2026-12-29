@@ -3,10 +3,11 @@ import hashlib
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 from groq import Groq
 from dotenv import load_dotenv
 
+from src.name_mask import NameMask
 from src.security import is_placeholder, sanitize_for_prompt
 from src.sql_guard import is_safe_select_sql
 from src.timeutil import now_nairobi
@@ -129,6 +130,7 @@ TTL_CHAT       =  300
 class GroqClient:
     def __init__(self, cache_namespace: str = ''):
         self._cache_ns = str(cache_namespace or 'anon')
+        self.mask_source: Optional[Callable[[], NameMask]] = None
         api_key = (os.getenv('GROQ_API_KEY') or '').strip()
         if is_placeholder(api_key):
             self.client = None
@@ -144,6 +146,8 @@ class GroqClient:
         legacy = os.getenv('LLM_MODEL')
         if legacy:
             self.model_fast = legacy
+
+        self.model_voice = os.getenv('LLM_MODEL_VOICE') or 'whisper-large-v3-turbo'
 
         self.temperature = _env_number('LLM_TEMPERATURE', 0.6, float, 0.0, 2.0)
 
@@ -189,14 +193,31 @@ class GroqClient:
             return ""
 
     def _cached_chat(self, system: str, user: str, ttl: int, model: Optional[str] = None,
-                      max_tokens: Optional[int] = None, temperature: Optional[float] = None) -> str:
+                      max_tokens: Optional[int] = None, temperature: Optional[float] = None, sql: bool = False) -> str:
+        shown: dict = {}
+        if self.mask_source is not None:
+            user, shown = self.mask_source().hide(user)
+            if shown:
+                system += '\n\nNames are replaced with labels like "Payee 1". Write each label exactly as given.'
         cached = _cache.get(system, user, self._cache_ns)
         if cached is not None:
-            return cached
+            return NameMask.show(cached, shown, sql)
         response = self._chat(system, user, model=model, max_tokens=max_tokens, temperature=temperature)
         if response:
             _cache.set(system, user, response, ttl=ttl, namespace=self._cache_ns)
-        return response
+        return NameMask.show(response, shown, sql)
+
+    def transcribe(self, audio: bytes) -> str:
+        if not self.available or self.client is None:
+            return ''
+        try:
+            result = self.client.audio.transcriptions.create(
+                model=self.model_voice, file=('voice.ogg', audio), timeout=self.timeout, temperature=0.0,
+            )
+            return (result.text or '').strip()
+        except Exception as e:
+            logger.error(f"Groq transcription error (model={self.model_voice}): {type(e).__name__}")
+            return ''
 
     @staticmethod
     def invalidate_cache():
@@ -227,7 +248,7 @@ class GroqClient:
             else "- Do not add an arbitrary LIMIT — return every matching row unless the question asks for a specific top-N"
         )
         feedback_rule = (
-            f"\n- Your previous attempt failed ({sanitize_for_prompt(feedback, 300)}). Return a corrected query."
+            f"\n- Your previous attempt failed ({sanitize_for_prompt(self.mask_source().hide(feedback)[0] if self.mask_source else feedback, 300)}). Return a corrected query."
             if feedback else ""
         )
         system = f"""You are a PostgreSQL expert. Generate ONE SQL SELECT query.
@@ -246,7 +267,7 @@ Rules:
 - The schema exposes occurred_at in UTC; compare it in Nairobi time with AT TIME ZONE 'Africa/Nairobi'
 - Fees are the fee column, not part of amount
 {limit_rule}{feedback_rule}"""
-        sql = self._cached_chat(system, question, ttl=TTL_SQL, model=self.model_smart, temperature=0.0)
+        sql = self._cached_chat(system, question, ttl=TTL_SQL, model=self.model_smart, temperature=0.0, sql=True)
         sql = sql.replace('```sql', '').replace('```', '').strip()
 
         if not is_safe_select_sql(sql):

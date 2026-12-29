@@ -59,6 +59,27 @@ def cmd_users(conn, _args) -> None:
               f"transactions {count}  phones {phones}  daily {daily}  weekly {weekly}  monthly {monthly}")
 
 
+def cmd_usage(conn, args) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "WITH t AS (SELECT (now() AT TIME ZONE 'Africa/Nairobi')::date AS today) "
+            "SELECT count(DISTINCT user_id) FILTER (WHERE day = today), count(DISTINCT user_id) FILTER (WHERE day > today - 7), "
+            "count(DISTINCT user_id) FILTER (WHERE day > today - 30) FROM app.usage_daily, t"
+        )
+        day, week, month = cur.fetchone()
+        cur.execute(
+            "SELECT day, count(*), sum(questions), sum(unanswered) FROM app.usage_daily "
+            "WHERE day > (now() AT TIME ZONE 'Africa/Nairobi')::date - %s::int GROUP BY day ORDER BY day DESC",
+            (args.days,),
+        )
+        rows = cur.fetchall()
+    print(f"Active users: {day} today, {week} in 7 days, {month} in 30 days")
+    asked, missed = sum(int(r[2]) for r in rows), sum(int(r[3]) for r in rows)
+    print(f"Last {args.days} day(s): {asked} questions, {missed} not answered ({missed / asked * 100 if asked else 0:.0f}%)")
+    for date, users, questions, unanswered in rows:
+        print(f"{date:%Y-%m-%d}  users {users:<5} questions {questions:<6} not answered {unanswered}")
+
+
 def cmd_reset_pin(conn, args) -> None:
     prefix = args.user.strip().lower()
     if not re.fullmatch(r"[0-9a-f-]{8,36}", prefix):
@@ -77,7 +98,7 @@ def cmd_reset_pin(conn, args) -> None:
         cur.execute(
             "INSERT INTO app.outbox (user_id, kind, body, dedupe_key) VALUES (%s::uuid, 'pin_reset', %s, %s) "
             "ON CONFLICT (user_id, dedupe_key) DO NOTHING",
-            (uid, "Your PIN was reset by the administrator. Send a new 4-12 digit PIN now to continue.",
+            (uid, "Your PIN was reset by the administrator. Send *hi* here and I will give you a private link to choose a new one.",
              "pinreset:" + secrets.token_hex(6)),
         )
     conn.commit()
@@ -95,11 +116,15 @@ def main() -> int:
     sub.add_parser("codes")
     sub.add_parser("revoke-codes")
     sub.add_parser("users")
+    usage = sub.add_parser("usage")
+    usage.add_argument("--days", type=int, default=30)
     reset = sub.add_parser("reset-pin")
     reset.add_argument("--user", required=True)
     args = parser.parse_args()
     if args.command == "join-code" and not (1 <= args.uses <= 1000 and 1 <= args.days <= 365):
         raise RuntimeError("--uses must be 1-1000 and --days 1-365")
+    if args.command == "usage" and not 1 <= args.days <= 400:
+        raise RuntimeError("--days must be 1-400")
     conn = migrate.connect()
     try:
         commands = {
@@ -107,6 +132,7 @@ def main() -> int:
             "codes": cmd_codes,
             "revoke-codes": cmd_revoke,
             "users": cmd_users,
+            "usage": cmd_usage,
             "reset-pin": cmd_reset_pin,
         }
         commands[args.command](conn, args)

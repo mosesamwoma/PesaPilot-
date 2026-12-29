@@ -42,6 +42,12 @@ export class InboundHandler {
       this.semaphore.run(async () => {
         let result: InboundResult;
         try {
+          const audio = message.audio === undefined ? null : await message.audio();
+          if (audio !== null) payload.audio_b64 = audio.toString('base64');
+          if (message.audio !== undefined && audio === null) {
+            await this.deliver(payload.reply_jid, message, ['I could not read that voice note. Keep it under a minute, or type your question.'], []);
+            return;
+          }
           result = await this.api.inbound(payload);
         } catch (error) {
           const status = error instanceof ApiRequestError ? error.status : 0;
@@ -53,10 +59,23 @@ export class InboundHandler {
           }
           return;
         }
+        if (result.clear && !(await this.clear(payload.reply_jid))) {
+          result.replies = ['This chat is locked, but I could not delete all my replies. Please send *clear* again.'];
+        }
         await this.deliver(payload.reply_jid, message, result.replies, result.images);
       }),
     );
     if (!accepted) this.dropped += 1;
+  }
+
+  private async clear(jid: string): Promise<boolean> {
+    try {
+      await this.transport.deleteRecent(jid);
+      return true;
+    } catch (error) {
+      this.log(`clearing replies failed: ${(error as Error).message}`);
+      return false;
+    }
   }
 
   private async deliver(jid: string, message: MessageLike, replies: string[], images: ImageReply[]): Promise<void> {

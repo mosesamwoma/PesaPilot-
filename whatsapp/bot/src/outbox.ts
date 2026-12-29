@@ -40,7 +40,8 @@ export class OutboxPump {
         let delivered = false;
         try {
           await this.typing(item.jid, true);
-          await this.transport.sendText(item.jid, item.body);
+          for (const reply of item.replies) await this.transport.sendText(item.jid, reply);
+          for (const image of item.images) await this.transport.sendImage(item.jid, image.png, image.caption);
           await this.typing(item.jid, false);
           delivered = true;
           sent += 1;
@@ -69,7 +70,7 @@ export class OutboxPump {
     }
   }
 
-  start(intervalMs = 5000): void {
+  start(intervalMs = 3000): void {
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref();
   }

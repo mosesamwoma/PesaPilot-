@@ -1,5 +1,6 @@
 import {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
   makeWASocket,
   normalizeMessageContent,
@@ -14,8 +15,12 @@ import type { Logger } from 'pino';
 import qrcodeTerminal from 'qrcode-terminal';
 import type { BotConfig } from './config.js';
 import type { MessageLike } from './identity.js';
+import { jitter, sleep } from './limits.js';
+import { SentLog } from './sentlog.js';
 import type { Transport } from './transport.js';
 
+const MAX_VOICE_SECONDS = 60;
+const MAX_VOICE_BYTES = 1_000_000;
 const RECONNECT_BASE_MS = 5000;
 const RECONNECT_MAX_MS = 5 * 60 * 1000;
 const FALLBACK_VERSION: [number, number, number] = [2, 3000, 1023223821];
@@ -79,6 +84,17 @@ export function extractText(message: WAMessage): string {
   return '';
 }
 
+async function downloadVoice(message: WAMessage): Promise<Buffer | null> {
+  const audio = normalizeMessageContent(message.message)?.audioMessage;
+  if (!audio || (audio.seconds ?? 0) > MAX_VOICE_SECONDS || Number(audio.fileLength ?? 0) > MAX_VOICE_BYTES) return null;
+  try {
+    const data = await downloadMediaMessage(message, 'buffer', {});
+    return data.length > 0 && data.length <= MAX_VOICE_BYTES ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 export function toWhatsAppText(text: string): string {
   return text.replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
 }
@@ -105,13 +121,16 @@ export class WhatsAppConnection implements Transport {
   private attempts = 0;
   private generation = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private readonly sent: SentLog;
 
   constructor(
     private readonly config: BotConfig,
     private readonly baileysLogger: Logger,
     private readonly log: (message: string) => void,
     private readonly onMessage: (message: MessageLike) => void,
-  ) {}
+  ) {
+    this.sent = new SentLog(`${config.authPath}/sent-log.json`, log);
+  }
 
   isConnected(): boolean {
     return this.connected && this.sock !== null;
@@ -200,6 +219,7 @@ export class WhatsAppConnection implements Transport {
         this.log(`whatsapp close: ${disconnectReason(error)}`);
         if (status === DisconnectReason.loggedOut) {
           this.log('session logged out; clearing credentials and exiting for a fresh pairing');
+          this.sent.reset();
           for (const entry of fs.readdirSync(this.config.authPath)) {
             fs.rmSync(`${this.config.authPath}/${entry}`, { recursive: true, force: true });
           }
@@ -238,6 +258,7 @@ export class WhatsAppConnection implements Transport {
           remoteJidAlt: alt,
           fromMe: Boolean(key.fromMe),
           text: extractText(message),
+          ...(normalizeMessageContent(message.message)?.audioMessage ? { audio: () => downloadVoice(message) } : {}),
         });
       }
     });
@@ -246,13 +267,24 @@ export class WhatsAppConnection implements Transport {
   async sendText(jid: string, text: string): Promise<void> {
     if (!this.sock || !this.connected) throw new Error('not connected');
     for (const part of splitLinkMessages(text)) {
-      await this.sock.sendMessage(jid, { text: toWhatsAppText(part) });
+      const sent = await this.sock.sendMessage(jid, { text: toWhatsAppText(part) });
+      if (sent?.key.id) this.sent.add(jid, sent.key.id);
     }
   }
 
   async sendImage(jid: string, png: Buffer, caption: string): Promise<void> {
     if (!this.sock || !this.connected) throw new Error('not connected');
-    await this.sock.sendMessage(jid, { image: png, caption: toWhatsAppText(caption) });
+    const sent = await this.sock.sendMessage(jid, { image: png, caption: toWhatsAppText(caption) });
+    if (sent?.key.id) this.sent.add(jid, sent.key.id);
+  }
+
+  async deleteRecent(jid: string): Promise<void> {
+    for (const id of this.sent.recent(jid)) {
+      if (!this.sock || !this.connected) throw new Error('not connected');
+      await this.sock.sendMessage(jid, { delete: { remoteJid: jid, fromMe: true, id } });
+      this.sent.remove(jid, id);
+      await sleep(jitter(80, 200, Math.random));
+    }
   }
 
   async typing(jid: string, on: boolean): Promise<void> {
@@ -267,6 +299,7 @@ export class WhatsAppConnection implements Transport {
 
   stop(): void {
     this.stopping = true;
+    this.sent.flush();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.sock?.end(undefined);
     this.connected = false;

@@ -138,22 +138,30 @@ def detect_anomalies(data: Union[pd.DataFrame, List[Dict]], since: Optional[pd.T
         amount = float(spend.at[idx, 'amount'])
         usual = float(typical.at[idx])
         subject = (f"to {spend.at[idx, 'recipient']}" if basis[idx] == 'recipient'
-                   else f"for {spend.at[idx, 'merchant_category']} payments")
-        multiple = amount / usual if usual > 0 else float('inf')
+                   else f"for {spend.at[idx, 'merchant_category']}")
+        size = 'much larger' if usual <= 0 or amount / usual >= 5 else 'larger'
         add(idx, zi + (1.5 if corroborated else 0.0),
-            f"KES {amount:,.0f} is {multiple:.1f}x your usual KES {usual:,.0f} {subject}", 'amount_outlier')
+            f"KES {amount:,.0f} is {size} than your usual KES {usual:,.0f} {subject}", 'amount_outlier')
 
-    last_seen: Dict[tuple, pd.Timestamp] = {}
+    last_seen: Dict[tuple, tuple] = {}
     seen_recipients: set = set()
     for idx, row in spend.iterrows():
         key = (row['recipient_key'], round(float(row['amount']), 2))
         previous = last_seen.get(key)
+        first_time, times = row['timestamp'], 1
         if previous is not None and row['amount'] >= 100:
-            minutes = (row['timestamp'] - previous).total_seconds() / 60.0
+            previous_idx, previous_time, first_seen_at, previous_times = previous
+            minutes = (row['timestamp'] - previous_time).total_seconds() / 60.0
             if 0 <= minutes <= DUPLICATE_WINDOW_MIN:
-                add(idx, 6.0, f"Possible duplicate: KES {row['amount']:,.0f} to {row['recipient']} paid again "
-                              f"{minutes:.0f} min after an identical payment", 'possible_duplicate')
-        last_seen[key] = row['timestamp']
+                first_time, times = first_seen_at, previous_times + 1
+                earlier = flagged.pop(previous_idx, None)
+                span = max(1, round((row['timestamp'] - first_time).total_seconds() / 60.0))
+                add(idx, 6.0, f"Possible duplicate: KES {row['amount']:,.0f} to {row['recipient']} was paid {'twice' if times == 2 else f'{times} times'} "
+                              f"within {span} minute{'' if span == 1 else 's'}", 'possible_duplicate')
+                for reason, rule in zip(*(earlier['reasons'], earlier['rules']) if earlier else ((), ())):
+                    if rule not in flagged[idx]['rules']:
+                        add(idx, earlier['severity'], reason, rule)
+        last_seen[key] = (idx, row['timestamp'], first_time, times)
 
         is_new = row['recipient_key'] not in seen_recipients
         seen_recipients.add(row['recipient_key'])

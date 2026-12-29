@@ -234,10 +234,92 @@ def help_text(dashboard: bool = False) -> str:
             "  • \"Daily on/off\" (every evening) · \"Weekly on/off\" · \"Monthly on/off\" → automatic summaries\n"
             "  • \"Link\" → code to connect the PesaPilot- app · \"Devices\" → linked phones · \"Unlink\" → remove a phone\n"
             "  • \"Pin\" → change PIN · \"Delete\" → erase your account and data\n"
+            "  • \"Clear\" → delete my recent replies and lock this chat · \"Settings\" → everything you can switch on or off\n"
+            "\n**PLANNING**:\n"
+            "  • \"Can I spend 2000 today?\" → checks your balance and regular payments\n"
+            "  • \"Save 10000 by June\" · \"Goal\" · \"Goal off\" → savings goal\n"
+            "  • \"Cash food\" → say what your last withdrawal was for · \"Sort\" → fix your categories one by one\n"
+            "  • \"Sales today\" · \"Best customers\" · \"Business on\" → for shops and tills\n"
         ),
         anomaly_page="",
         budget_tail="  • I'll proactively ping you here if you get close to or go over\n",
     )
+
+
+SHORT_HELP = """**PesaPilot-** answers questions about your M-Pesa. Ask in English or Swahili:
+
+- "How much did I spend this week?" / "Nimetumia pesa ngapi wiki hii?"
+- "Can I spend 2000 today?"
+- "How much have I sent Kelvin?"
+- *month*, *week* or *today* for a summary
+- *charts* to pick a picture
+- *sort* to fix your categories
+- "Save 10000 by June" to set a goal
+- *clear* to delete my replies and lock this chat
+
+Send *help all* for everything, or *settings* for summaries and privacy."""
+
+
+def _short_change(current: float, previous: float, previous_name: str) -> str:
+    if previous <= 0:
+        return ''
+    pct = (current - previous) / previous * 100
+    if abs(pct) < 0.5:
+        return f', about the same as {previous_name}'
+    return f', {abs(pct):.0f}% {"more" if pct > 0 else "less"} than {previous_name}'
+
+
+def _share_words(share: float) -> str:
+    for floor, words in ((0.95, 'Almost all of it'), (0.66, 'Over two thirds'), (0.5, 'Over half'), (0.333, 'Over a third'), (0.25, 'Over a quarter')):
+        if share >= floor:
+            return words
+    return ''
+
+
+def period_headline_text(report: Dict, kind: str) -> str:
+    current = (report or {}).get('current') or {}
+    previous = (report or {}).get('previous') or {}
+    label = _report_label(current, kind)
+    monthly = kind == 'monthly'
+    when = f"in {label.split(' ')[0]}" if monthly and label else 'last week'
+    if not current or current.get('total_transactions', 0) == 0:
+        return f'No transactions were recorded {when}.'
+    earlier = _report_label(previous, kind)
+    previous_name = (earlier.split(' ')[0] if earlier else 'the month before') if monthly else 'the week before'
+    spent = float(current.get('total_spent') or 0)
+    received = float(current.get('total_received') or 0)
+    fees = float(current.get('total_fees') or 0)
+    lines = [f"You spent KES {spent:,.0f} {when}{_short_change(spent, float(previous.get('total_spent') or 0), previous_name)}."]
+    biggest = current.get('biggest_expense')
+    if biggest and spent > 0:
+        words = _share_words(float(biggest['amount']) / spent)
+        lines[0] += (f" {words} was one payment to {biggest['recipient']}." if words
+                     else f" The biggest was KES {float(biggest['amount']):,.0f} to {biggest['recipient']}.")
+    net = received - spent - fees
+    lines.append(f"KES {received:,.0f} came in, so you {'kept' if net >= 0 else 'spent'} KES {abs(net):,.0f}{'' if net >= 0 else ' more than you received'}"
+                 + (f" (fees KES {fees:,.0f})." if fees >= 1 else '.'))
+    categories = current.get('categories') or []
+    if categories and spent > 0:
+        top = categories[0]
+        lines.append(f"Most went to {str(top['category']).title()} ({float(top['total_amount']) / spent * 100:.0f}%).")
+    if current.get('closing_balance') is not None:
+        lines.append(f"You ended with KES {float(current['closing_balance']):,.0f}.")
+    over = [line for line in _period_budget_lines(report.get('budgets') or [], categories) if not line.startswith('🟢')]
+    return '\n'.join(lines + over[:2])
+
+
+def today_headline_text(summary: Dict) -> str:
+    if not summary or summary.get('total_transactions', 0) == 0:
+        return daily_summary_text(summary)
+    spent, received = float(summary.get('total_spent') or 0), float(summary.get('total_received') or 0)
+    fees, count = float(summary.get('total_transaction_cost') or 0), int(summary.get('debit_count') or 0)
+    lines = [f"You spent KES {spent:,.0f} today over {count} payment{'' if count == 1 else 's'}." if count else 'You spent nothing today.']
+    if received:
+        lines.append(f'KES {received:,.0f} came in.')
+    if fees >= 1:
+        lines.append(f'Fees: KES {fees:,.0f}.')
+    lines.append(f"Balance: KES {float(summary.get('balance') or 0):,.0f}.")
+    return '\n'.join(lines)
 
 
 def is_valid_question_length(question: str) -> bool:

@@ -56,7 +56,7 @@ _STOP = {
     'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'monday', 'tuesday', 'wednesday', 'thursday',
     'friday', 'saturday', 'sunday', 'would', 'could', 'should', 'will', 'shall', 'been', 'being', 'doing',
     'long', 'less', 'more', 'good', 'bad', 'know', 'want', 'wanna', 'need', 'net',
-    'check', 'see', 'find', 'wish', 'like', 'lose', 'lost',
+    'check', 'see', 'find', 'wish', 'like', 'lose', 'lost', 'back', 'her', 'him', 'she', 'his', 'returned', 'owe', 'owes', 'given', 'gave',
 }
 
 _FILLER = {
@@ -118,6 +118,7 @@ _NET_RE = re.compile(r"\b(?:net|net\s+flow|saved|savings?|left\s+over|surplus|de
 _COMPARE_RE = re.compile(r"\b(?:compare|compared|comparison|versus|vs|than\s+(?:last|previous)|more\s+than|less\s+than|difference)\b")
 _WHO_RE = re.compile(r"\b(?:who|whom|which\s+(?:person|people|recipient|merchant|shop|place|business)|where\s+do\s+i|where\s+did\s+i|recipients?|people|persons?)\b")
 _TO_ME_RE = re.compile(r"\b(?:sent|sends?|gave|gives?|paid|pays?|transferred|transfers?|deposited|deposits?)\s+(?:me|us)\b|\bfrom\s+whom\b|\bwho\s+(?:sent|paid|gave)\b")
+_BETWEEN_RE = re.compile(r"\b(?:sent|send|paid|pay|gave|given|lent)\b.*\b(?:back|returned)\b|\bbetween\s+me\s+and\b|\bowes?\b")
 _DISTINCT_RE = re.compile(r"\b(?:people|persons|recipients|merchants|places|shops|different|unique|distinct)\b")
 _CATEGORY_Q_RE = re.compile(r"\bcategor(?:y|ies)\b|\bwhat\s+(?:do|did)\s+i\s+spend\s+(?:the\s+)?most\b|\bon\s+what\b|\bspend\s+(?:the\s+)?most\s+on\b")
 _WHEN_RE = re.compile(r"\bwhen\b|\bwhat\s+(?:date|day|time)\b")
@@ -418,17 +419,27 @@ def _direction_frame(frame: pd.DataFrame, direction: Optional[str], default: Opt
     return frame, 'any'
 
 
+LOOSE_CATEGORIES = ('merchants', 'personal', 'other')
+
+
+def unsorted_recipients(frame: pd.DataFrame) -> pd.DataFrame:
+    loose = frame[frame['is_spend'] & frame['merchant_category'].isin(LOOSE_CATEGORIES)]
+    if loose.empty:
+        return pd.DataFrame(columns=['recipient_key', 'name', 'total', 'times'])
+    grouped = (loose.groupby('recipient_key')
+               .agg(name=('recipient', lambda s: s.mode().iloc[0]), total=('amount', 'sum'), times=('amount', 'size'))
+               .reset_index().sort_values('total', ascending=False))
+    return grouped[~grouped['name'].str.lower().str.contains('unknown|balance check|fuliza|reversal', regex=True)]
+
+
 def _suggest_categories_text(frame: pd.DataFrame) -> str:
     spend = frame[frame['is_spend']] if not frame.empty else frame
     if spend.empty:
         return 'There is nothing to sort yet.'
-    loose = spend[spend['merchant_category'].isin(['merchants', 'personal', 'other'])]
+    loose = spend[spend['merchant_category'].isin(LOOSE_CATEGORIES)]
     if loose.empty:
         return 'Everything is already sorted into a category. Nice and tidy.'
-    grouped = (loose.groupby('recipient_key')
-               .agg(name=('recipient', lambda s: s.mode().iloc[0]), total=('amount', 'sum'), times=('amount', 'size'))
-               .reset_index().sort_values('total', ascending=False))
-    grouped = grouped[~grouped['name'].str.lower().str.contains('unknown|balance check|fuliza|reversal', regex=True)]
+    grouped = unsorted_recipients(frame)
     total_loose = float(loose['amount'].sum())
     picks = grouped.head(5)
     if picks.empty:
@@ -580,6 +591,9 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
     direction = _direction(tokens, q)
     category = _match_category(q, frame)
     recipients, recipient_term = _match_recipients(q_nocount, frame, category)
+    between = bool(recipients) and bool(_BETWEEN_RE.search(q))
+    if between:
+        direction = None
     if category and not recipients:
         alt, alt_term = _match_recipients(q_nocount, frame, None)
         if alt and alt_term and set(alt_term.split()) <= BRAND_WORDS and len(alt) <= 8:
@@ -924,6 +938,8 @@ def answer(frame: pd.DataFrame, question: str, today: Optional[date] = None) -> 
         lines: List[str] = []
         if kind == 'any':
             lines.append(f'For {label}{(" " + scope) if scope else ""}: you sent {_kes(sent)} and received {_kes(got)} across {_tx(len(base))}.')
+            if between and sent != got:
+                lines.append(f'Overall {"you have sent" if sent > got else "you have received"} {_kes(abs(sent - got))} more.')
         elif kind == 'in':
             lines.append(f'You received {_kes(total)}{(" " + scope) if scope else ""} {_when(label)} ({_tx(len(base))}).')
         else:
