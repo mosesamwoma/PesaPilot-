@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "description": "PesaPilot- WhatsApp bot (Baileys): relays messages to the core API with per-user queues and rate-limited sending",
-  "main": "../../dist/index.js",
+  "main": "../dist/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('fs'),d='../../dist/';fs.writeFileSync(d+'package.json','{\\\"type\\\":\\\"module\\\"}\\n');fs.rmSync(d+'node_modules',{force:true});fs.symlinkSync('../whatsapp/bot/node_modules',d+'node_modules','dir')\"",
-    "start": "node ../../dist/index.js",
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('fs'),d='../dist/';fs.writeFileSync(d+'package.json','{\\\"type\\\":\\\"module\\\"}\\n');fs.rmSync(d+'node_modules',{force:true});fs.symlinkSync('../whatsapp/node_modules',d+'node_modules','dir')\"",
+    "start": "node ../dist/index.js",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit"
   },
