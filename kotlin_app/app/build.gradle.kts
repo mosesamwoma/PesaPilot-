@@ -16,7 +16,7 @@ val appVersionName = "1.0.2"
 
 android {
     namespace = "com.pesapilot.sync"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.pesapilot.sync"
