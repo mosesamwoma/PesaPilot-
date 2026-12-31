@@ -2,12 +2,17 @@
 .git
 .github
 .vscode
+/_assets
 **/.idea
 **/*.md
 /docs
 /Caddyfile
 /docker-compose*.yml
 /docker-compose*.yaml
+/.streamlit
+/backup_db.sh
+/gen-secrets.sh
+/nginx.conf
 
 # Local configuration and signing secrets
 **/.env
